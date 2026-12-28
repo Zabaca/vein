@@ -198,6 +198,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     posting = false
     for (const [msg, value] of failed) run(FAILED, msg, value)
     if (failed.length || stale) render()
+    // One that seems to have failed may have run.
+    if (failed.length && server?.live) behind = true
     for (const go of idle.splice(0)) go(!failed.length)
     if (to) visit(to)
     else if (gone)
@@ -208,7 +210,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   // With the mark `at` of what this page has, the answer leaves out a state that is the same.
   async function load(path, at = '') {
     try {
-      const r = await fetch(server.data, { headers: { 'x-vein-path': path, 'x-vein-at': at } })
+      const r = await fetch(server.data, { headers: { 'x-vein-path': path, 'x-vein-at': at, 'x-vein-by': me } })
       return r.ok ? await r.json() : null
     } catch {
       return null
@@ -219,24 +221,30 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
 
   // Changes made elsewhere. The server only says that there are some; the page then fetches its state if it differs
   // from its own, and gives way to anything the user does meanwhile.
-  const me = Math.random().toString(36).slice(2)
+  const me = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(36)).join('')
   let line = null,
     behind = false,
     following = false,
+    leaving = false,
     turn = 0 // counts saves and visits: what was fetched before one is out of date after it
   async function follow() {
     behind = true
-    if (following || posting) return
+    if (following) return
     following = true
-    while (behind && !posting) {
+    // A save or a visit under way comes first, and starts this again when it is done.
+    while (behind && !posting && !leaving) {
       behind = false
       const mine = turn,
         d = await load(here, text(MARK))
-      if (mine !== turn) behind = true
+      if (mine !== turn || leaving) behind = true
       else if (d?.kept) {
         if (fill(RESTORE, d)) render()
       } else if (d?.to) visit(d.to)
       else if (d?.gone) location.reload()
+      else if (!d) {
+        behind = true
+        await new Promise(go => setTimeout(go, 2000))
+      }
     }
     following = false
   }
@@ -246,12 +254,20 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     line?.close()
     line = null
     if (!server?.live || document.visibilityState === 'hidden') return
-    const mine = (line = new EventSource(`${server.live}?${new URLSearchParams({ page: here, at: text(MARK) })}`))
-    mine.onmessage = ev => ev.data === me || follow()
-    // The browser opens a lost connection again by itself, but not after an answer such as a proxy's 502.
+    const mine = (line = new EventSource(`${server.live}?${new URLSearchParams({ page: here, by: me, at: text(MARK) })}`))
+    mine.onmessage = follow
+    // Opened anew rather than by the browser, which would tell the server what this page had at first and not what it
+    // has now. Not all at once: every open page loses its line when a server restarts.
     mine.onerror = () => {
-      if (mine.readyState === EventSource.CLOSED) setTimeout(() => line === mine && listen(), 3000)
+      mine.close()
+      setTimeout(() => line === mine && listen(), 1000 + Math.random() * 2000)
     }
+  }
+
+  function stay() {
+    leaving = false
+    going()
+    if (behind) follow()
   }
 
   // Goes to another page of the app: fetches only its data and draws it here. Anything unsaved is saved
@@ -270,25 +286,29 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     const url = new URL(href, location.href),
       path = url.pathname + url.search
     let d = null
+    leaving = true
     going(path)
     do {
       const ok = await saved()
       if (mine !== asked) return
-      if (!ok && y === undefined) return going()
+      if (!ok && y === undefined) return stay()
       d = await load(path)
       if (mine !== asked) return
     } while (posting)
     if (d?.to && hops < 10) return visit(d.to, y, hops + 1)
     if (d?.kept == null) {
+      // No such page, or no server: let the browser show it. This page stays when that turns out to be a download.
       location.assign(href)
-      return
-    } // no such page, or no server: let the browser show it
+      going()
+      return setTimeout(() => mine === asked && stay(), 3000)
+    }
     if (y === undefined) {
       history.replaceState({ y: scrollY }, '')
       history.pushState(null, '', href)
     }
     here = address()
     turn++
+    leaving = false
     run(GOING)
     if (fill(VISIT, d)) render()
     listen()

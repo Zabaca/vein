@@ -180,6 +180,73 @@ await post('While the server was away')
 await a.waitForFunction(() => document.body.textContent.includes('While the server was away'), null, { timeout: 12000 })
 ok('server restarted, with a 502 on the way: the page finds its way back', true)
 
+// the server restarts, and a change there undoes what this page has before it is back
+const third = () => a.locator('li').nth(2).getAttribute('class'),
+  toggle = async () => {
+    const id = Number(await a.locator('li').nth(2).getAttribute('data-v-key'))
+    const body = JSON.stringify({ path: '/', msg: JSON.stringify({ Toggle: { id } }), value: '' })
+    return (await fetch(u + '_vein/act', { method: 'POST', headers: { 'content-type': 'application/json' }, body })).status
+  }
+// A new line, so that what the page had when it opened is what it has now.
+await sight(a, 'hidden')
+await sight(a, 'visible')
+await a.waitForTimeout(300)
+const first = await third()
+await toggle()
+await a.waitForFunction(was => document.querySelectorAll('li')[2].className !== was, first)
+await a.waitForTimeout(100)
+await down()
+await up()
+await toggle()
+await a.waitForFunction(was => document.querySelectorAll('li')[2].className === was, first)
+ok('a change undone while the line was down is seen as undone', (await third()) === first)
+
+// what gets lost on the way
+await a.route('**/_vein/data', r => r.abort(), { times: 1 })
+await post('After a lost fetch')
+await has(a, 'After a lost fetch')
+ok('a fetch that fails is made again', true)
+await a.route(
+  '**/_vein/act',
+  async r => {
+    await r.fetch()
+    await r.fulfill({ status: 502, body: '' })
+  },
+  { times: 1 },
+)
+await add(a, 'Ran, but nobody said so')
+await a.locator('.notice:not(:empty)').waitFor()
+await has(a, 'Ran, but nobody said so')
+ok('a save whose answer is lost shows in the end, once', (await names(a)).filter(n => n === 'Ran, but nobody said so').length === 1)
+
+// leaving a page just as it is removed elsewhere
+await a.locator('.open').last().click()
+await a.waitForSelector('textarea')
+await a.route('**/_vein/data', async r => (r.request().headers()['x-vein-path'] === '/' && (await Bun.sleep(500)), await r.continue()))
+await a.locator('nav a').click()
+const id = Number(new URL(a.url()).pathname.split('/')[2])
+await fetch(u + '_vein/act', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ path: '/', msg: JSON.stringify({ Remove: { id } }), value: '' }),
+})
+await a.waitForSelector('ul')
+ok('a link just clicked leads where it says, though its page was removed meanwhile', a.url() === u, a.url())
+await a.unroute('**/_vein/data')
+
+// a link to a file
+const file = a.waitForEvent('download')
+await a.evaluate(() => {
+  const l = Object.assign(document.createElement('a'), { href: '/todos.csv' })
+  document.getElementById('app').append(l)
+  l.click()
+})
+await file
+await a.waitForTimeout(50)
+ok('a link to a download leaves the page as it was', !(await a.locator('.going').isVisible()) && a.url() === u, a.url())
+await post('=1+1')
+ok('no cell runs as a formula', (await (await fetch(u + 'todos.csv')).text()).includes('"\'=1+1"'))
+
 // many pages at once, fewer than Bun's own limit of 256 requests
 const lines = []
 for (let i = 0; i < 200; i++) lines.push(fetch(u + '_vein/live?page=%2F').then(r => ({ r: r.body.getReader(), heard: 0 })))

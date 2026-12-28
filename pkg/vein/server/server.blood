@@ -38,8 +38,8 @@ pub service Backend {
     fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch }
     /// Answers an address with data rather than a page: a webhook, a download, an API for other programs. `at` is the
     /// method and the path, as in `"POST /stripe"`. None leaves it to `page`, or redirects if `visit` says so.
-    /// Another website can make a visitor's browser send a simple request here, so check what a change needs: a
-    /// signature, a key, or at least a content type of `application/json`, which it can't send.
+    /// Another website can make a visitor's browser open any address here and send a simple form, so change nothing on a
+    /// GET, and for the rest ask for a signature, a key, or at least a content type of `application/json`, which it can't send.
     fn route(mut visit: vein.Visit, at: str, req: http.Request) -> Option<http.Response> fails { vein.Failed } { .None }
     /// Runs every [[Settings.tick_ms]] and answers what has changed meanwhile, by the names that pages watch, `""` for
     /// those that name nothing. For data that something else writes.
@@ -148,40 +148,50 @@ fn send(move r: http.Response, visit: vein.Visit) -> http.Response {
     out
 }
 
-/// Lets the open pages know that watch what has changed, except the page `by`, which made the change.
-fn tell(visit: vein.Visit, by: str) needs { http.SseHub } {
-    for name in visit.changes { let _ = http.SseHub.publish(name, http.SseFrame.data(by.clone())) }
+/// What the visited page shows, once `page` has run. One that names nothing hears of changes without a name.
+fn names(visit: vein.Visit) -> Vec<str> { if visit.watching.is_empty() { [""] } else { visit.watching.clone() } }
+
+/// What the page a change comes from shows before it, since the change may take something off it.
+fn before(req: http.Request, visit: vein.Visit) -> Vec<str> needs { Backend, Lines } {
+    if Lines.shown(by(req)) is .Some(shown) { return shown }
+    if !Lines.any() { return [] }
+    let look = visit.clone()
+    look.bare = true
+    let _ = try Backend.page(mut look)
+    names(look)
 }
 
-/// Counts a save as a change to all that its page watches.
-fn saved(mut visit: vein.Visit) {
-    if visit.quiet { return }
-    if visit.watching.is_empty() { visit.changed() }
-    for name in visit.watching.clone() { visit.changed(name) }
+/// Tells the open pages of a change made on the visited page: all that it showed `before` and shows now, and what the
+/// app named besides.
+fn tell(req: http.Request, visit: vein.Visit, before: Vec<str>) needs { Lines } {
+    let changed = visit.changes.clone()
+    if !visit.quiet {
+        for n in before { changed.push(n.clone()) }
+        // Sent elsewhere, it shows nothing here any more.
+        if visit.to is .None { for n in names(visit) { changed.push(n.clone()) } }
+    }
+    if !changed.is_empty() { Lines.tell(changed, by(req)) }
 }
+
+/// The page that asks, as it calls itself.
+fn by(req: http.Request) -> str { req.header("x-vein-by") ?? "" }
 
 /// Where the visited page stands after a change, with the answer to a server function if one ran. `None` when loading failed.
-fn state(mut visit: vein.Visit, answer: Option<vein.Answer>, whole: bool) -> Option<Data> needs { Backend } {
+fn state(req: http.Request, mut visit: vein.Visit, answer: Option<vein.Answer>, whole: bool) -> Option<Data> needs { Backend, Lines } {
     visit.bare = true
-    if visit.to is .Some(to) {
-        // Leaving the page, which still says what it watches.
-        let left = visit.clone()
-        left.to = .None
-        let _ = try Backend.page(mut left)
-        visit.watching = left.watching.clone()
-        return .Some(Data { to: .Some(to.clone()), answer: answer.clone() })
-    }
+    if visit.to is .Some(to) { return .Some(Data { to: .Some(to.clone()), answer: answer.clone() }) }
     let found = Backend.page(mut visit) catch { _ => return .None }
     if visit.to is .Some(to) { return .Some(Data { to: .Some(to.clone()), answer: answer.clone() }) }
     let .Some(d) = found else { return .Some(Data { gone: true, answer: answer.clone() }) }
+    Lines.shows(by(req), names(visit))
     let r = Data { title: d.title.clone(), answer: answer.clone() }
     if whole { r.kept = .Some(d.kept.clone()) } else { r.at = vein.mark(d.kept) }
     .Some(move r)
 }
 
-fn data(req: http.Request, origin: str) -> http.Response needs { Backend } {
+fn data(req: http.Request, origin: str) -> http.Response needs { Backend, Lines } {
     let visit = visit_of(req, origin, req.header("x-vein-path") ?? "/")
-    let .Some(d) = state(mut visit, .None, true) else { return http.Response.status(500) }
+    let .Some(d) = state(req, mut visit, .None, true) else { return http.Response.status(500) }
     // A page that has all of this already says so.
     if d.kept is .Some(kept) {
         let at = vein.mark(kept)
@@ -191,64 +201,61 @@ fn data(req: http.Request, origin: str) -> http.Response needs { Backend } {
 }
 
 /// Keeps a line open to a page at `?page=`, whose state has the mark `?at=`, and says when to look again.
-fn live(req: http.Request, origin: str, conn: http.ConnId) -> http.Outcome needs { Backend, http.SseHub } {
+fn live(req: http.Request, origin: str, conn: http.ConnId) -> http.Outcome needs { Backend, Lines, http.SseHub } {
     let query = std.text.from_utf8_slice(req.query()) catch { _ => "" }
     let line = visit_of(req, origin, "/?$query")
     let visit = visit_of(req, origin, line.param("page") ?? "/")
     visit.bare = true
     let found = Backend.page(mut visit) catch { _ => return .Reply(http.Response.status(500)) }
     let now = ""
-    // The app has the last word on who may see a page, so only one it lets through is listened to.
+    // The app has the last word on who may see a page, so only one it lets through is told of changes.
     if found is .Some(d) {
         now = vein.mark(d.kept)
-        if visit.watching.is_empty() { visit.watch("") }
-        for name in visit.watching { if !http.SseHub.subscribe(conn, name) { return .Reply(http.Response.status(503)) } }
+        Lines.open(conn, line.param("by") ?? "", names(visit))
     }
     // It changed before the line was open.
     if (line.param("at") ?? "") != now { let _ = http.SseHub.push_to(conn, http.SseFrame.data("")) }
     .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { heartbeat_ms: 25_000 } }
 }
 
-fn by(req: http.Request) -> str { req.header("x-vein-by") ?? "" }
-
 /// Another site can't send this content type here without asking first, so it can't act for the user.
 fn ours(req: http.Request) -> bool { (req.header("content-type") ?? "").starts_with("application/json") }
 
-fn call(req: http.Request, origin: str) -> http.Response needs { Backend, http.SseHub } {
+fn call(req: http.Request, origin: str) -> http.Response needs { Backend, Lines } {
     if !ours(req) { return http.Response.status(415) }
     let a = req.json<Ask>() catch { _ => return http.Response.status(422) }
     let visit = visit_of(req, origin, a.path)
+    let was = before(req, visit)
     let answer = Backend.call(mut visit, a.call) catch { _ => return http.Response.status(422) }
     // It has run, so its answer goes back even if the page can't be loaded after it.
-    let d = state(mut visit, .Some(answer.clone()), false) ?? Data { answer: .Some(answer) }
-    saved(mut visit)
-    tell(visit, by(req))
+    let d = state(req, mut visit, .Some(answer.clone()), false) ?? Data { answer: .Some(answer) }
+    tell(req, visit, was)
     send(http.Response.json(200, d), visit)
 }
 
-fn act(req: http.Request, origin: str) -> http.Response needs { Backend, http.SseHub } {
+fn act(req: http.Request, origin: str) -> http.Response needs { Backend, Lines } {
     if !ours(req) { return http.Response.status(415) }
     let a = req.json<Act>() catch { _ => return http.Response.status(422) }
     let visit = visit_of(req, origin, a.path)
+    let was = before(req, visit)
     Backend.act(mut visit, a.msg, a.value) catch {
         Refused { .. } => return http.Response.status(422)
         _ => return http.Response.status(500)
     }
-    let d = state(mut visit, .None, false) ?? Data {}
-    saved(mut visit)
-    tell(visit, by(req))
+    let d = state(req, mut visit, .None, false) ?? Data {}
+    tell(req, visit, was)
     send(http.Response.json(200, d), visit)
 }
 
 /// Any address that isn't vein's own: a route of the app, or a page.
-fn page(req: http.Request, origin: str) -> http.Response needs { Backend, http.SseHub } {
+fn page(req: http.Request, origin: str) -> http.Response needs { Backend, Lines } {
     let path = std.text.from_utf8_slice(req.path()) catch { _ => return problem(404, visit_of(req, origin, "/")) }
     let query = std.text.from_utf8_slice(req.query()) catch { _ => return problem(404, visit_of(req, origin, "/")) }
     let visit = visit_of(req, origin, if query.is_empty() { path.clone() } else { "$path?$query" })
     // A HEAD is a GET whose answer goes out without its body.
     let method = if req.method() is .Head { "GET" } else { req.method().name() }
     let done = Backend.route(mut visit, "$method $path", req) catch { _ => return http.Response.status(500) }
-    tell(visit, "")
+    if !visit.changes.is_empty() { Lines.tell(visit.changes, "") }
     if done is .Some(r) { return send(r, visit) }
     if visit.to is .Some(to) { return send(http.Response.status(302).with_header("location", to), visit) }
     if !(req.method() is .Get || req.method() is .Head) { return http.unmatched_response(req) ?? http.Response.status(404) }
@@ -328,7 +335,7 @@ fn reached(sites: Vec<str>, host: str) -> Option<str> {
 }
 
 /// The website as Blood's server runs it. `sites` are origins, as [[origin_of]] writes them.
-layer Site(files: str, sites: Vec<str>): http.Exchange needs { Backend, http.SseHub, std.sys.Fs } {
+layer Site(files: str, sites: Vec<str>): http.Exchange needs { Backend, Lines, http.SseHub, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/_vein/data", 0)?
         b.add(.Post, "/_vein/act", 1)?
@@ -340,17 +347,22 @@ layer Site(files: str, sites: Vec<str>): http.Exchange needs { Backend, http.Sse
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         answer(files, sites, meta.conn_id, req)
     }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) { Lines.close(meta.conn_id) }
 }
 
 /// Asks the app for changes, when it wants to be asked.
-layer Ticks(on: bool): http.Ticker needs { Backend, http.SseHub } {
+layer Ticks(on: bool): http.Ticker needs { Backend, Lines } {
     fn on_tick(now_ms: u64) -> http.TickAction {
-        if on { for name in Backend.tick() { let _ = http.SseHub.publish(name, http.SseFrame.data("")) } }
+        if on {
+            let changed = Backend.tick()
+            if !changed.is_empty() { Lines.tell(changed, "") }
+        }
         .Continue
     }
 }
 
-fn answer(files: str, sites: Vec<str>, conn: http.ConnId, req: http.Request) -> http.Outcome needs { Backend, http.SseHub, std.sys.Fs } {
+fn answer(files: str, sites: Vec<str>, conn: http.ConnId, req: http.Request) -> http.Outcome needs { Backend, Lines, http.SseHub, std.sys.Fs } {
     let .Some(origin) = reached(sites, req.header("host") ?? "") else { return .Reply(http.Response.text(421, "This server doesn't answer to that address. If it should, add it to `sites`.\n")) }
     // Every address outside `/_vein/` is the app's to answer.
     let own = (std.text.from_utf8_slice(req.path()) catch { _ => "" }).starts_with("/_vein/")
@@ -368,11 +380,14 @@ fn answer(files: str, sites: Vec<str>, conn: http.ConnId, req: http.Request) -> 
 /// Serves the app until it is stopped.
 pub fn serve(settings: Settings) needs { Backend, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
     let (addr, port) = listening(settings.listen)?
+    if settings.tick_ms == .Some(0) { fail BadSettings { why: "`tick_ms` is 0: give the time between two ticks, or none" } }
     let sites: Vec<str> = []
     for s in settings.sites { sites.push(origin_of(s)?) }
     provide { http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None } {
-        provide { Site(settings.files, sites), Ticks(settings.tick_ms is .Some(_)) } {
-            http.serve_exchange(port, http.ServeOptions { addr, tick_ms: settings.tick_ms })?
+        provide { Lines.Open } {
+            provide { Site(settings.files, sites), Ticks(settings.tick_ms is .Some(_)) } {
+                http.serve_exchange(port, http.ServeOptions { addr, tick_ms: settings.tick_ms })?
+            }
         }
     }
 }

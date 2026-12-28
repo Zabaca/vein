@@ -118,8 +118,12 @@ pub layer Live: todo.Api needs { sql.Db } {
     }
 }
 
-/// A cell as spreadsheets read it.
-fn cell(text: str) -> str { "\"${text.replace("\"", "\"\"")}\"" }
+/// A cell as spreadsheets read it. They would run one that starts like a formula, so that gets a `'` in front.
+fn cell(text: str) -> str {
+    let formula = false
+    for c in ["=", "+", "-", "@", "\t", "\r"] { if text.starts_with(c) { formula = true } }
+    "\"${if formula { "'" } else { "" }}${text.replace("\"", "\"\"")}\""
+}
 
 fn csv(rows: Vec<Row>) -> http.Response {
     let out = "title,done,note\r\n"

@@ -28,8 +28,8 @@ pub struct Visit {
 }
 
 /// Says, while loading a page, what it shows: `visit.watch("list 5")`. An open page hears of a change to anything it
-/// watches, and one that names nothing hears of changes without a name. A save is a change to all that the page it
-/// was made on watches.
+/// watches, and one that names nothing hears of changes without a name. A save is a change to all that its page watched
+/// before it and watches after it.
 pub fn Visit.watch(mut v: Visit, name: str) { v.watching.push(name.clone()) }
 
 /// Says that something changed besides what the page itself shows, or in a route, which has no page.

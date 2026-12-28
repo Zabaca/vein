@@ -56,15 +56,17 @@ fn asked(path: str) -> (u16, str) needs { http.Exchange } {
 
 test "an app that writes no document and no problem page gets plain ones" {
     provide { std.sys.Fs.Empty, Tiny, http.SseHub.None } {
-        provide { Site("files", []) } {
-            let (ok, page) = asked("/")
-            assert ok == 200
-            for part in ["<title>Start &amp; more</title>", "app.css\"><meta name=\"x\"></head>", "<main id=\"app\"><h1>Hi</h1></main>", "[\"\",\"1\"]</script>", "start.js"] { assert page.contains(part) }
-            let (none, missing) = asked("/nope")
-            assert none == 404 && missing.contains("Nothing here") && !missing.contains("start.js")
-            let (failed, broken) = asked("/broken")
-            assert failed == 500 && broken.contains("Something went wrong") && !broken.contains("start.js")
-            assert asked("/_vein/nope").0 == 404
+        provide { Lines.Open } {
+            provide { Site("files", []) } {
+                let (ok, page) = asked("/")
+                assert ok == 200
+                for part in ["<title>Start &amp; more</title>", "app.css\"><meta name=\"x\"></head>", "<main id=\"app\"><h1>Hi</h1></main>", "[\"\",\"1\"]</script>", "start.js"] { assert page.contains(part) }
+                let (none, missing) = asked("/nope")
+                assert none == 404 && missing.contains("Nothing here") && !missing.contains("start.js")
+                let (failed, broken) = asked("/broken")
+                assert failed == 500 && broken.contains("Something went wrong") && !broken.contains("start.js")
+                assert asked("/_vein/nope").0 == 404
+            }
         }
     }
 }
@@ -97,38 +99,56 @@ layer Rooms: Backend {
     fn tick() -> Vec<str> { ["/a"] }
 }
 
-/// Whom a request reaches, of the pages `/a`, `/b` and `/any`.
+/// Whom a request reaches, of the lines opened below.
 fn told(move req: http.TestReq) -> str needs { http.Exchange, http.SseHub } {
     let _ = http.call_exchange((move req).host("localhost"))
     let got: Vec<str> = []
-    for d in http.SseHub.drain_pending() { got.push(["a", "b", "any"][d.conn.slot.to_u64()].clone()) }
+    for d in http.SseHub.drain_pending() { got.push(["a", "b", "any", "both"][d.conn.slot.to_u64()].clone()) }
     std.text.join(got, " ")
 }
 
 fn saving(path: str, msg: str) -> http.TestReq { http.TestReq.post("/_vein/act").body_json("{\"path\":\"$path\",\"msg\":\"$msg\",\"value\":\"\"}") }
 fn calling(path: str, op: str) -> http.TestReq { http.TestReq.post("/_vein/call").body_json("{\"path\":\"$path\",\"call\":{\"op\":\"$op\",\"args\":[]}}") }
 
+fn line(n: u64) -> http.ConnId { http.ConnId { slot: n.to_u32(), gen: 1 } }
+
 test "a change reaches the pages that watch it, and no others" {
     provide { std.sys.Fs.Empty, std.sys.Random.Live, Rooms } {
         provide { http.SseHub.Memory(http.SseHubConfig {}) } {
-            provide { Site("files", []), Ticks(true) } {
-                let watched: Vec<str> = ["/a", "/b", ""]
-                for i in 0..3 { assert http.SseHub.subscribe(http.ConnId { slot: i.to_u32(), gen: 1 }, watched[i]) }
-                assert told(saving("/a", "x")) == "a"
-                assert told(saving("/any", "x")) == "any"
-                assert told(saving("/a", "no")) == ""
-                assert told(calling("/a", "x")) == "a"
-                assert told(calling("/a", "read")) == ""
-                assert told(calling("/a", "leave")) == "a"
-                assert told(calling("/a", "both")) == "b a"
-                assert told(http.TestReq.post("/hook")) == "b"
-                assert told(http.TestReq.get("/a")) == ""
-                let _ = http.Ticker.on_tick(1)
-                assert told(http.TestReq.get("/a")) == "a"
-            }
-            provide { Ticks(false) } {
-                let _ = http.Ticker.on_tick(1)
-                assert http.SseHub.drain_pending().is_empty()
+            provide { Lines.Open } {
+                provide { Site("files", []), Ticks(true) } {
+                    Lines.open(line(0), "page a", ["/a"])
+                    Lines.open(line(1), "page b", ["/b"])
+                    Lines.open(line(2), "page any", [""])
+                    Lines.open(line(3), "page both", ["/a", "/b"])
+                    assert told(saving("/a", "x")) == "a both"
+                    assert told(saving("/any", "x")) == "any"
+                    assert told(saving("/a", "no")) == ""
+                    assert told(calling("/a", "x")) == "a both"
+                    assert told(calling("/a", "read")) == ""
+                    assert told(calling("/a", "leave")) == "a both"
+                    assert told(calling("/a", "both")) == "a b both"
+                    assert told(http.TestReq.post("/hook")) == "b both"
+                    assert told(http.TestReq.get("/a")) == ""
+                    let _ = http.Ticker.on_tick(1)
+                    assert told(http.TestReq.get("/a")) == "a both"
+
+                    // The page itself knows. What it showed until now is changed too, and from here on it shows `/a`.
+                    assert told(saving("/a", "x").header("x-vein-by", "page b")) == "a both"
+                    assert Lines.shown("page b") == .Some(["/a"])
+                    assert told(http.TestReq.post("/hook")) == "both"
+                    assert told(saving("/a", "x")) == "a b both"
+                    assert told(http.TestReq.get("/_vein/data").header("x-vein-by", "page b").header("x-vein-path", "/b")) == ""
+                    assert told(http.TestReq.post("/hook")) == "b both"
+
+                    Lines.close(line(3))
+                    assert told(http.TestReq.post("/hook")) == "b"
+                    assert Lines.shown("page both") is .None
+                }
+                provide { Ticks(false) } {
+                    let _ = http.Ticker.on_tick(1)
+                    assert http.SseHub.drain_pending().is_empty()
+                }
             }
         }
     }
@@ -136,14 +156,16 @@ test "a change reaches the pages that watch it, and no others" {
 
 test "a route answers, redirects, fails, or leaves the address to a page" {
     provide { std.sys.Fs.Empty, http.SseHub.None, Rooms } {
-        provide { Site("files", []) } {
-            assert http.call_exchange(http.TestReq.post("/hook").host("localhost")).status == 204
-            let r = http.call_exchange(http.TestReq.get("/in").host("localhost"))
-            assert http.call_exchange(http.TestReq.head("/in").host("localhost")).status == 302
-            assert r.status == 302 && r.header("location") == .Some("/a")
-            assert asked("/late").0 == 500
-            assert asked("/a").0 == 200 && asked("/closed").0 == 404
-            assert http.call_exchange(http.TestReq.post("/a").host("localhost")).status == 404
+        provide { Lines.Open } {
+            provide { Site("files", []) } {
+                assert http.call_exchange(http.TestReq.post("/hook").host("localhost")).status == 204
+                let r = http.call_exchange(http.TestReq.get("/in").host("localhost"))
+                assert http.call_exchange(http.TestReq.head("/in").host("localhost")).status == 302
+                assert r.status == 302 && r.header("location") == .Some("/a")
+                assert asked("/late").0 == 500
+                assert asked("/a").0 == 200 && asked("/closed").0 == 404
+                assert http.call_exchange(http.TestReq.post("/a").host("localhost")).status == 404
+            }
         }
     }
 }

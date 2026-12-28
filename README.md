@@ -105,7 +105,7 @@ Ticking a todo in a list of 1,000 takes the server about 0.3 ms, and it sends 0.
 
 ## Live pages
 
-A page that is open updates by itself when something it shows is changed on another page or device. The server only tells it to look; the page then fetches its data if that differs, and redraws the rows that changed. What someone is typing stays.
+A page that is open updates by itself when something it shows is changed on another page or device. The server only tells it to look; the page then fetches its data if that differs, and redraws the rows that changed. What someone is typing stays, except in a field that saves as they type, where the newest save shows.
 
 By default every page hears of every save. In an app with many users, have each page name what it shows, and it hears of nothing else:
 
@@ -131,7 +131,7 @@ fn route(mut visit: vein.Visit, at: str, req: http.Request) -> Option<http.Respo
 }
 ```
 
-The app checks who is asking. Another website can make a visitor's browser send a simple `POST`, so a route that changes something needs a signature, a key, or at least a JSON content type. A request can carry up to 1 MB.
+The app checks who is asking. Another website can make a visitor's browser open any address and send a simple form, so a `GET` should change nothing, and any other route that does needs a signature, a key, or at least a JSON content type. A request can carry up to 1 MB.
 
 ## Layouts, loading and errors
 
