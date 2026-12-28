@@ -118,6 +118,13 @@ pub layer Live: todo.Api needs { sql.Db } {
     }
 }
 
+/// What a link to the page shows where it is shared.
+fn preview(title: str, address: str) -> html.Html {
+    html"""
+    <meta name="description" content="A todo list written in Blood."><meta property="og:title" content="$title"><meta property="og:url" content="$address">
+    """
+}
+
 pub layer Todos: vein.server.Backend needs { sql.Db, todo.Api } {
     fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
         // One address per page: `/todo/5/` is `/todo/5`.
@@ -130,7 +137,26 @@ pub layer Todos: vein.server.Backend needs { sql.Db, todo.Api } {
         let found = load(page) catch { _ => fail vein.Failed {} }
         let .Some(m) = found else { return .None }
         m.hide = visit.cookie("hide_done") == .Some("1")
-        .Some(vein.server.drawn<todo.Model, todo.Msg, todo.Api.Reply>(visit, m))
+        let d = vein.server.drawn<todo.Model, todo.Msg, todo.Api.Reply>(visit, m)
+        if !visit.bare { d.head = preview(d.title, "${visit.origin}${visit.path}") }
+        .Some(move d)
+    }
+
+    fn document(visit: vein.Visit, d: vein.server.Drawn) -> html.Html {
+        html"""
+        <!doctype html>
+        <html lang="en"><head>${vein.server.head(d)}<link rel="icon" href="/_vein/files/icon.svg"></head>
+        <body>${vein.server.app(d)}</body></html>
+        """
+    }
+
+    fn problem(visit: vein.Visit, status: u16) -> vein.server.Drawn {
+        let (title, why) = if status == 404 { ("No such todo", "It was removed, or the address is wrong.") } else { ("That didn't load", "The list couldn't be read. Try again in a moment.") }
+        let body = html"""
+        <nav><a href="/">‹ All todos</a></nav>
+        <h1>$title</h1><p>$why</p>
+        """
+        vein.server.Drawn { title: title.clone(), body: move body }
     }
 
     fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } {

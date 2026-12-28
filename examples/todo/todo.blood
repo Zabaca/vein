@@ -213,10 +213,13 @@ impl vein.Program<Msg, Api.Reply> for Model {
     }
 
     fn draw(m: Model, mut page: vein.Page) -> html.Html {
-        match m.page {
+        let shown = match m.page {
             Page.List => list(m, mut page)
             Page.Todo { .. } => if m.items.is_empty() { html.Html.empty() } else { one(m.items[0], m.edit, m.refused, m.notice) }
         }
+        vein"""
+        <div class="going" role="progressbar" aria-label="Loading" ${html.flag("hidden", page.going is .None)}></div>${shown}
+        """
     }
 
     fn on(mut m: Model, move msg: Msg, mut ev: vein.Event) {

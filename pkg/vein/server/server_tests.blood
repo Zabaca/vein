@@ -37,3 +37,34 @@ test "only this machine and the named sites are reached" {
         assert reached(sites, other) == .None
     }
 }
+
+/// The least an app can write. `/broken` fails to load and every other address but `/` has no page.
+layer Tiny: Backend {
+    fn page(mut visit: vein.Visit) -> Option<Drawn> fails { vein.Failed } {
+        if visit.path == "/broken" { fail vein.Failed {} }
+        if visit.path != "/" { return .None }
+        .Some(Drawn { title: "Start & more", body: html"<h1>Hi</h1>", kept: ["", "1"], head: html"<meta name=\"x\">" })
+    }
+    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, Refused } { fail Refused {} }
+    fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch } { fail vein.Mismatch {} }
+}
+
+fn asked(path: str) -> (u16, str) needs { http.Exchange } {
+    let r = http.call_exchange(http.TestReq.get(path).host("localhost"))
+    (r.status, std.text.from_utf8_slice(r.body) catch { _ => "" })
+}
+
+test "an app that writes no document and no problem page gets plain ones" {
+    provide { std.sys.Fs.Empty, Tiny } {
+        provide { Site("files", []) } {
+            let (ok, page) = asked("/")
+            assert ok == 200
+            for part in ["<title>Start &amp; more</title>", "app.css\"><meta name=\"x\"></head>", "<main id=\"app\"><h1>Hi</h1></main>", "[\"\",\"1\"]</script>", "start.js"] { assert page.contains(part) }
+            let (none, missing) = asked("/nope")
+            assert none == 404 && missing.contains("Nothing here") && !missing.contains("start.js")
+            let (failed, broken) = asked("/broken")
+            assert failed == 500 && broken.contains("Something went wrong") && !broken.contains("start.js")
+            assert asked("/_vein/nope").0 == 404
+        }
+    }
+}

@@ -88,6 +88,7 @@ priv const REPLY: u32 = 9
 priv const TOOK: u32 = 10
 priv const AGREE: u32 = 11
 priv const BACK: u32 = 12
+priv const GOING: u32 = 13
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -160,6 +161,11 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             let r = Reply.read<R>(c, got) catch { _ => Reply.read<R>(c, Answer.failed()) catch { _ => return MISFIT } }
             Program.reply(mut app.model, move r)
             if got.kind == "ok" { app.taken.push(Taken.Answered { call: c.clone(), answer: got.clone() }) }
+        }
+        // Fetching the page at `a`, or no longer when it is empty.
+        GOING => {
+            let to = text(a) ?? return MISFIT
+            app.page.going = if to.is_empty() { .None } else { .Some(to) }
         }
         // The server ran this message too.
         TOOK => app.taken.push(Taken.Message { msg: text(a) ?? return MISFIT, value: text(b) ?? return MISFIT })

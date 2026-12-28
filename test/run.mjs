@@ -29,7 +29,7 @@ if (!bundle.success) {
   process.exit(1)
 }
 for (const f of ['index.html', 'app.css']) cpSync(join(root, 'examples/web', f), join(page, f))
-for (const f of ['start.js', 'app.css']) cpSync(join(root, 'examples/web', f), join(files, f))
+for (const f of ['start.js', 'app.css', 'icon.svg']) cpSync(join(root, 'examples/web', f), join(files, f))
 for (const d of [page, files]) cpSync(join(root, 'web/bridge.js'), join(d, 'bridge.js'))
 cpSync(join(page, 'todo.wasm'), join(files, 'todo.wasm'))
 
@@ -47,6 +47,7 @@ const together = [
   ['app.mjs', 'random'],
   ['server.mjs'],
   ['access.mjs'],
+  ['pages.mjs'],
   ['counter.mjs'],
 ]
 for (const code of await Promise.all(together.map(a => check(...a)))) if (code) failed++

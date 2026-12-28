@@ -17,7 +17,8 @@ const OPEN = 0,
   REPLY = 9,
   TOOK = 10,
   AGREE = 11,
-  BACK = 12
+  BACK = 12,
+  GOING = 13
 const MISFIT = 1
 
 // With `server: { kept, act, data, call }`, `root` already holds the page the server drew from `kept` (its saved
@@ -216,14 +217,21 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   const address = () => location.pathname + location.search
   let here = address(),
     asked = 0
+  // Tells the app which page is on its way, or that none is.
+  function going(path = '') {
+    run(GOING, path)
+    render()
+  }
   async function visit(href, y, hops = 0) {
     const mine = ++asked
+    const url = new URL(href, location.href),
+      path = url.pathname + url.search
     let d = null
+    going(path)
     do {
       const ok = await saved()
-      if (mine !== asked || (!ok && y === undefined)) return
-      const url = new URL(href, location.href),
-        path = url.pathname + url.search
+      if (mine !== asked) return
+      if (!ok && y === undefined) return going()
       d = await load(path)
       if (mine !== asked) return
     } while (posting)
@@ -237,6 +245,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       history.pushState(null, '', href)
     }
     here = address()
+    run(GOING)
     if (fill(VISIT, d)) render()
     scrollTo(0, y ?? 0)
     const h = root.querySelector('h1')

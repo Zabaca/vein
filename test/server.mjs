@@ -599,7 +599,7 @@ await q.waitForFunction('window.ready')
 await q.locator('.x').nth(2).click()
 await q.waitForTimeout(200)
 await p.locator('.open').nth(2).click()
-await p.waitForSelector('text=Nothing here')
+await p.waitForSelector('text=No such todo')
 ok('todo removed elsewhere: says so', true)
 const gone = await fetch(u + 'todo/99999'),
   odd = await fetch(u + 'nope')

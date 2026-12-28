@@ -7,7 +7,10 @@ pub struct Drawn {
     pub title: str
     pub body: html.Html
     /// The model's server fields, which the browser fills in from here.
-    pub kept: Vec<str>
+    pub kept: Vec<str> = []
+    /// Added to the page's `<head>`: a description, or what a link to it shows elsewhere. Only on a first visit,
+    /// which is all that search engines and link previews make.
+    pub head: html.Html = html.Html.empty()
 }
 
 /// Draws an app's model as the page `visit` asks for.
@@ -33,6 +36,28 @@ pub service Backend {
     fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, Refused }
     /// Runs one server function: `Api.Wire.serve(call, mut visit)`.
     fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch }
+    /// The document around every page. An app that writes its own puts in [[head]] and [[app]].
+    fn document(visit: vein.Visit, d: Drawn) -> html.Html {
+        html"""
+        <!doctype html>
+        <html lang="en"><head>${head(d)}</head><body>${app(d)}</body></html>
+        """
+    }
+    /// What a visitor sees when there is no such page (404) or it couldn't be made (500). It is drawn without a model,
+    /// so it can link but not react.
+    fn problem(visit: vein.Visit, status: u16) -> Drawn {
+        if status == 404 {
+            let body = html"""
+            <h1>Nothing here</h1><p>This page doesn't exist, or was removed.</p><p><a href="/">Back to the start</a></p>
+            """
+            Drawn { title: "Not found", body: move body }
+        } else {
+            let body = html"""
+            <h1>Something went wrong</h1><p>The page couldn't be loaded. Try again in a moment.</p>
+            """
+            Drawn { title: "Something went wrong", body: move body }
+        }
+    }
 }
 
 @derive(std.Json)
@@ -46,24 +71,26 @@ struct Ask { path: str, call: vein.Call }
 @derive(std.Json)
 struct Data { title: str = "", at: str = "", kept: Option<Vec<str>> = .None, to: Option<str> = .None, gone: bool = false, answer: Option<vein.Answer> = .None }
 
-fn shell(d: Drawn) -> html.Html {
+/// What a document's `<head>` starts with: the title, the app's `app.css`, and what the page itself adds.
+pub fn head(d: Drawn) -> html.Html {
     html"""
-    <!doctype html>
-    <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${d.title}</title>
-    <link rel="stylesheet" href="/_vein/files/app.css"></head>
-    <body><main id="app">${d.body}</main>
-    <script type="application/json" id="vein-kept">${html.json(d.kept)}</script>
-    <script type="module" src="/_vein/files/start.js"></script></body></html>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${d.title}</title>
+    <link rel="stylesheet" href="/_vein/files/app.css">${d.head}
     """
 }
 
-fn missing() -> http.Response {
-    http.Response.html(404, html"""
-    <!doctype html>
-    <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Not found</title>
-    <link rel="stylesheet" href="/_vein/files/app.css"></head>
-    <body><main><h1>Nothing here</h1><p>This page doesn't exist, or was removed.</p><p><a href="/">Back to the start</a></p></main></body></html>
-    """)
+/// The page itself, for the `<body>`, and the state and script that take it over in the browser.
+pub fn app(d: Drawn) -> html.Html {
+    if d.kept.is_empty() { return html"<main id=\"app\">${d.body}</main>" }
+    html"""
+    <main id="app">${d.body}</main>
+    <script type="application/json" id="vein-kept">${html.json(d.kept)}</script>
+    <script type="module" src="/_vein/files/start.js"></script>
+    """
+}
+
+fn problem(status: u16, visit: vein.Visit) -> http.Response needs { Backend } {
+    send(http.Response.html(status, Backend.document(visit, Backend.problem(visit, status))), visit)
 }
 
 /// The text before and after the first `mark`.
@@ -156,13 +183,13 @@ fn act(req: http.Request, origin: str) -> http.Response needs { Backend } {
 }
 
 fn page(req: http.Request, origin: str) -> http.Response needs { Backend } {
-    let path = std.text.from_utf8_slice(req.path()) catch { _ => return missing() }
-    let query = std.text.from_utf8_slice(req.query()) catch { _ => return missing() }
+    let path = std.text.from_utf8_slice(req.path()) catch { _ => return problem(404, visit_of(req, origin, "/")) }
+    let query = std.text.from_utf8_slice(req.query()) catch { _ => return problem(404, visit_of(req, origin, "/")) }
     let visit = visit_of(req, origin, if query.is_empty() { path.clone() } else { "$path?$query" })
-    let found = Backend.page(mut visit) catch { _ => return http.Response.status(500) }
+    let found = Backend.page(mut visit) catch { _ => return problem(500, visit) }
     if visit.to is .Some(to) { return send(http.Response.status(302).with_header("location", to), visit) }
-    let .Some(d) = found else { return send(missing(), visit) }
-    send(http.Response.html(200, shell(d)), visit)
+    let .Some(d) = found else { return problem(404, visit) }
+    send(http.Response.html(200, Backend.document(visit, d)), visit)
 }
 
 /// Whether `host`, with or without a port, is this machine.

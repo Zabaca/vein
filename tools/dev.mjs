@@ -189,7 +189,7 @@ Bun.serve({
     if (file === `${app}.wasm` && wasm) return new Response(wasm, { headers: { ...plain, 'content-type': 'application/wasm' } })
     if (file)
       for (const f of [join(web, file), join(root, 'web', file)])
-        if (/\.(js|css)$/.test(file) && (await Bun.file(f).exists())) return new Response(Bun.file(f), { headers: plain })
+        if (await Bun.file(f).exists()) return new Response(Bun.file(f), { headers: plain })
     const wait = () =>
       new Response(
         `<!doctype html><meta charset="utf-8"><title>Building</title><body style="font:16px system-ui;padding:48px">Building the first version…${tag()}`,

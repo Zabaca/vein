@@ -14,6 +14,6 @@ for (const { code, text } of done)
     console.error(text)
     process.exit(1)
   }
-for (const f of ['app.css', 'start.js']) cpSync(join(root, 'examples/web', f), join(files, f))
+for (const f of ['app.css', 'icon.svg', 'start.js']) cpSync(join(root, 'examples/web', f), join(files, f))
 cpSync(join(root, 'web/bridge.js'), join(files, 'bridge.js'))
 console.log('built: dist/todoserver 3000 dist/todo.db dist/files')

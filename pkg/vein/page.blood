@@ -11,9 +11,12 @@ pub trait Row {
     fn draw(r: Self) -> html.Html
 }
 
-/// What `draw` draws into. In the browser it remembers the rows it drew last, and `each` answers for those that
+/// What `draw` draws into, and what it can know of besides the model. In the browser it remembers the rows it drew last, and `each` answers for those that
 /// are unchanged with a note to the bridge. [[vein.whole]] draws everything.
 pub struct Page {
+    /// The address the browser is fetching a page for, from the click until that page is drawn. Show it in an element
+    /// that is always there, hidden the rest of the time: one that comes and goes shifts its neighbours.
+    pub going: Option<str> = .None
     priv live: bool = false
     priv lists: Vec<Drawn> = []
     /// Whether a list changed since the last draw. The HTML alone can't tell: its notes are about the page before.

@@ -103,6 +103,15 @@ The server answers with a short mark of the state it ended up with. If the brows
 
 Ticking a todo in a list of 1,000 takes the server about 0.3 ms, and it sends 0.1 KB back.
 
+## Layouts, loading and errors
+
+- **A shared layout** is an ordinary function that takes the page's HTML and wraps it.
+- **The document** around every page is `document` in the app's `Backend`. Write one to add an icon, fonts or scripts. A page can also add to its own `<head>`, such as what a shared link shows.
+- **While a page loads**, `page.going` in `draw` holds the address it is for. The todo example shows a bar with it.
+- **When there is no page**, or it fails, `problem` in the `Backend` draws what the visitor sees.
+
+An app that writes none of these gets plain ones. [`examples/todoserver/server.blood`](examples/todoserver/server.blood) has all of them.
+
 ## Where it listens
 
 The app's `main` says how to reach it:
@@ -154,8 +163,8 @@ It has been run only on an Apple silicon Mac.
 - A list redraws only the rows that changed if it uses `page.each`. Any other part of the page is redrawn on every change.
 - Everyone who opens the todo example shares one list.
 - After a save the server still reads the page's data to check that the browser has it right. If another device changed something, all of it is sent again, not only what differs.
-- Page layouts, loading and error screens, components with their own state and plain API routes don't exist yet.
-- The page around an app is fixed: it loads `app.css` and `start.js` by name.
+- Components with their own state and plain API routes don't exist yet.
+- If the server can't be reached, a link leads to the browser's own error page.
 
 ## License
 
