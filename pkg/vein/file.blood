@@ -1,0 +1,27 @@
+/// Files a visitor picks. An `<input type="file">` hands them to its message in `ev.files`, and a server function takes
+/// one as an argument: `fn add_photo(id: u64, photo: vein.File) -> str`. The browser sends it in pieces before the
+/// call, and `page.sending` tells how far it is. On the server, `vein.server.Uploads` says where it is.
+namespace vein
+
+/// What the browser says about a file. The name and the kind are the visitor's own words: never use the name as a path,
+/// and look into the file for what it really is.
+@derive(std.Json, Eq, Hash, Show)
+pub struct File {
+    /// Tells it from other files. Between the browser and the server it changes.
+    pub id: str
+    pub name: str
+    /// Such as `image/png`, or empty when the browser doesn't know.
+    pub kind: str
+    /// In bytes.
+    pub size: u64
+}
+
+/// A file on its way to the server.
+@derive(std.Json, Eq, Hash, Show)
+pub struct Sending {
+    /// The page it was picked on, as in `Visit.path`. The app's other pages see it too while it is on its way.
+    pub path: str
+    pub file: File
+    /// In bytes, of `file.size`.
+    pub sent: u64
+}

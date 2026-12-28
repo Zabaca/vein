@@ -17,6 +17,8 @@ pub struct Page {
     /// The address the browser is fetching a page for, from the click until that page is drawn. Show it in an element
     /// that is always there, hidden the rest of the time: one that comes and goes shifts its neighbours.
     pub going: Option<str> = .None
+    /// The files being sent to the server now.
+    pub sending: Vec<Sending> = []
     priv live: bool = false
     priv lists: Vec<Drawn> = []
     /// Whether a list changed since the last draw. The HTML alone can't tell: its notes are about the page before.

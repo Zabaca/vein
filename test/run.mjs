@@ -58,6 +58,7 @@ const together = [
   ['access.mjs'],
   ['pages.mjs'],
   ['live.mjs'],
+  ['files.mjs'],
   ['counter.mjs'],
 ]
 for (const code of await Promise.all(together.map(a => check(...a)))) if (code) failed++

@@ -6,16 +6,19 @@ struct Line {
     conn: http.ConnId
     /// The page at the other end, by a number only it and the server know.
     by: str
+    /// The address it is at, and what that shows.
+    at: str
     names: Vec<str>
 }
 
 service Lines {
-    fn open(conn: http.ConnId, by: str, names: Vec<str>)
+    fn open(conn: http.ConnId, by: str, at: str, names: Vec<str>)
     fn close(conn: http.ConnId)
     fn any() -> bool
-    /// What the page `by` last showed, or none when it has no line.
-    fn shown(by: str) -> Option<Vec<str>>
-    fn shows(by: str, names: Vec<str>)
+    /// What the page `by` last showed at the address `at`, or none when it has no line there.
+    fn shown(by: str, at: str) -> Option<Vec<str>>
+    /// Notes what it shows now. Not if it is elsewhere: a page fetches the next one before it goes there, and may stay.
+    fn shows(by: str, at: str, names: Vec<str>)
     /// Tells the pages that show any of `names` to look again, except `by`, which knows.
     fn tell(names: Vec<str>, by: str)
 }
@@ -23,32 +26,32 @@ service Lines {
 layer Lines.Open: Lines needs { http.SseHub } {
     let state: std.sync.Mutex<Vec<Line>> = std.sync.Mutex.new(Vec.new<Line>())
 
-    fn open(conn: http.ConnId, by: str, names: Vec<str>) {
-        std.sync.Mutex.with<Vec<Line>, ()>(state, |mut lines: Vec<Line>| { lines.push(Line { conn, by: by.clone(), names: names.clone() }) })
+    fn open(conn: http.ConnId, by: str, at: str, names: Vec<str>) {
+        std.sync.Mutex.with<Vec<Line>, ()>(state, |mut lines: Vec<Line>| { lines.push(Line { conn, by: by.clone(), at: at.clone(), names: names.clone() }) })
     }
     fn close(conn: http.ConnId) {
         std.sync.Mutex.with<Vec<Line>, ()>(state, |mut lines: Vec<Line>| { lines.retain { l => l.conn != conn } })
     }
     fn any() -> bool { std.sync.Mutex.with<Vec<Line>, bool>(state, |mut lines: Vec<Line>| -> bool { !lines.is_empty() }) }
-    fn shown(by: str) -> Option<Vec<str>> {
+    fn shown(by: str, at: str) -> Option<Vec<str>> {
         if by.is_empty() { return .None }
         std.sync.Mutex.with<Vec<Line>, Option<Vec<str>>>(state, |mut lines: Vec<Line>| -> Option<Vec<str>> {
-            for l in lines { if l.by == by { return .Some(l.names.clone()) } }
+            for l in lines { if l.by == by && l.at == at { return .Some(l.names.clone()) } }
             .None
         })
     }
-    fn shows(by: str, names: Vec<str>) {
+    fn shows(by: str, at: str, names: Vec<str>) {
         if by.is_empty() { return }
-        std.sync.Mutex.with<Vec<Line>, ()>(state, |mut lines: Vec<Line>| { for l in mut lines { if l.by == by { l.names = names.clone() } } })
+        std.sync.Mutex.with<Vec<Line>, ()>(state, |mut lines: Vec<Line>| { for l in mut lines { if l.by == by && l.at == at { l.names = names.clone() } } })
     }
     fn tell(names: Vec<str>, by: str) {
+        let changed = std.Map.new<str, bool>()
+        for n in names { changed.insert(n.clone(), true) }
         let to = std.sync.Mutex.with<Vec<Line>, Vec<http.ConnId>>(state, |mut lines: Vec<Line>| -> Vec<http.ConnId> {
             let to: Vec<http.ConnId> = []
             for l in lines {
                 if !by.is_empty() && l.by == by { continue }
-                let concerned = false
-                for n in names { if l.names.contains(n) { concerned = true } }
-                if concerned { to.push(l.conn) }
+                for n in l.names { if changed.lookup(n) is .Some(_) { to.push(l.conn); break } }
             }
             to
         })

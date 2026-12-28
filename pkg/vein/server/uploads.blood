@@ -1,0 +1,110 @@
+/// Files on their way from a browser. They arrive in pieces that are written to disk at once, so a large one needs no
+/// more memory than a small one, and wait in a folder until a server function keeps them.
+namespace vein.server
+
+/// How much to take from visitors, in bytes.
+pub struct Limits {
+    /// The largest single file.
+    pub file: u64
+    /// All files waiting at a time, and how many, so that nobody can fill the disk.
+    pub waiting: u64 = 1_000_000_000
+    pub files: u64 = 1000
+}
+
+/// Why a file isn't taken.
+pub enum NotTaken { TooLarge, Full, Unknown, Trouble }
+
+pub service Uploads default Uploads.None {
+    /// Makes room for a file of `size` bytes and answers its new id.
+    fn begin(size: u64) -> str fails { NotTaken }
+    /// Writes the piece that starts at byte `at`, which must be where the last one ended.
+    fn add(id: str, at: u64, piece: [u8]) fails { NotTaken }
+    /// Where the whole file is, to look into before keeping it. It is gone once the server function ends.
+    fn path(file: vein.File) -> str fails { vein.Failed }
+    /// Moves the file to `to`, a path on the same disk.
+    fn keep(file: vein.File, to: str) fails { vein.Failed }
+    /// Deletes a file nobody kept.
+    fn forget(id: str)
+}
+
+/// Takes no files: what an app gets that provides nothing else.
+pub layer Uploads.None: Uploads {
+    fn begin(size: u64) -> str fails { NotTaken } { fail .Unknown }
+    fn add(id: str, at: u64, piece: [u8]) fails { NotTaken } { fail .Unknown }
+    fn path(file: vein.File) -> str fails { vein.Failed } { fail vein.Failed {} }
+    fn keep(file: vein.File, to: str) fails { vein.Failed } { fail vein.Failed {} }
+    fn forget(id: str) {}
+}
+
+/// A file that nothing was added to for ten minutes is given up, and one that is whole after an hour, in case its call
+/// waits for another file. It makes way for the next that is offered.
+const IDLE: i64 = 600_000_000_000
+const WHOLE: i64 = 3_600_000_000_000
+
+/// The size in an id, which is 32 hex digits nobody can guess, `-`, and the size its file will have. Nothing else is an
+/// id, so none can lead out of the folder.
+fn size_of(id: str) -> Option<u64> {
+    if id.len() < 34 || id.len() > 53 || id.byte(32) != 45 { return .None }
+    for i in 0..32 {
+        let c = id.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return .None }
+    }
+    let n = std.num.parse_u64(id[33..id.len()]) catch { _ => return .None }
+    if "$n" != id[33..id.len()] { return .None }
+    .Some(n)
+}
+
+/// The path of a file that has arrived whole.
+fn whole(folder: str, file: vein.File) -> str needs { std.sys.Fs } fails { vein.Failed } {
+    let size = size_of(file.id) ?? fail vein.Failed {}
+    let has = std.sys.Fs.stat("$folder/${file.id}") catch { _ => fail vein.Failed {} }
+    if has.len != size || file.size != size { fail vein.Failed {} }
+    "$folder/${file.id}"
+}
+
+/// Keeps waiting files in `folder`, which is for nothing else and is made if need be.
+pub layer Uploads.In(folder: str, limits: Limits): Uploads needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    fn begin(size: u64) -> str fails { NotTaken } {
+        if size > limits.file { fail .TooLarge }
+        std.sys.Fs.make_dir_all(folder) catch { _ => fail .Trouble }
+        let now = std.sys.Clock.wall().ns
+        let waiting = 0u64
+        let count = 0u64
+        for e in std.sys.Fs.list(folder) catch { _ => fail .Trouble } {
+            let .Some(n) = size_of(e.name) else { continue }
+            let was = std.sys.Fs.stat("$folder/${e.name}") catch { _ => continue }
+            let patience = if n > 0 && was.len == n { WHOLE } else { IDLE }
+            if now - was.modified.ns > patience { let _ = try std.sys.Fs.remove("$folder/${e.name}") } else { waiting += n; count += 1 }
+        }
+        if count >= limits.files || size > limits.waiting || waiting > limits.waiting - size { fail .Full }
+        let random = std.sys.Random.bytes(16) catch { _ => fail .Trouble }
+        let id = ""
+        std.enc.push_hex(mut id, random, 16)
+        id.push("-$size")
+        let fd = std.sys.Fs.open("$folder/$id", .CreateNew) catch { _ => fail .Trouble }
+        std.sys.Fs.close(move fd) catch { _ => fail .Trouble }
+        id
+    }
+
+    fn add(id: str, at: u64, piece: [u8]) fails { NotTaken } {
+        let size = size_of(id) ?? fail .Unknown
+        let has = std.sys.Fs.stat("$folder/$id") catch { _ => fail .Unknown }
+        if at != has.len || piece.len() > size - has.len { fail .Unknown }
+        let fd = std.sys.Fs.open("$folder/$id", .WriteOnlyNoFollow) catch { _ => fail .Trouble }
+        let done = 0u64
+        while done < piece.len() {
+            let n = std.sys.Fs.write_at(fd, at + done, piece[done..piece.len()]) catch { _ => 0 }
+            if n == 0 { let _ = try std.sys.Fs.close(move fd); fail .Trouble }
+            done += n
+        }
+        std.sys.Fs.close(move fd) catch { _ => fail .Trouble }
+    }
+
+    fn path(file: vein.File) -> str fails { vein.Failed } { whole(folder, file)? }
+
+    fn keep(file: vein.File, to: str) fails { vein.Failed } {
+        std.sys.Fs.rename(whole(folder, file)?, to) catch { _ => fail vein.Failed {} }
+    }
+
+    fn forget(id: str) { if size_of(id) is .Some(_) { let _ = try std.sys.Fs.remove("$folder/$id") } }
+}

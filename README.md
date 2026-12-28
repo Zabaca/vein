@@ -95,6 +95,26 @@ The browser calls `Api.Ask.rename(mut ev, id, title)`. The answer arrives in `re
 
 A server function can take a `vein.Visit` to read the request's cookies, headers and query, set a cookie or redirect. Logins, sessions and retries are left to the app: a call that fails is tried once, and the app is told.
 
+## Files
+
+A file is one more argument:
+
+```blood
+fn add_photo(id: u64, photo: vein.File) -> str fails { NotAPicture, Gone, vein.Failed }
+```
+
+An `<input type="file" @change=${Msg.Picture}>` hands what was picked to `on` in `ev.files`, and `Api.Ask.add_photo(mut ev, id, file)` sends it. While it is on its way, `page.sending` holds how far it is.
+
+The browser sends a file in pieces of up to 1 MB, and the server writes each to disk as it arrives. The app says how much it takes and where files wait:
+
+```blood
+provide { vein.server.Uploads.In("waiting", vein.server.Limits { file: 10_000_000 }) } { ... }
+```
+
+In the server function, `Uploads.path(photo)` is the file to look into, and `Uploads.keep(photo, to)` moves it to where the app wants it. One that isn't kept is deleted when the function ends, and one that never arrives whole makes way for others after ten minutes (a whole one whose call never comes, after an hour). `Limits` also bounds how much may wait at a time, for all visitors together. `accept` in the `Backend` can turn a file away before any of it is sent, by who asks or what it claims to be. Its name and kind are only what the browser says, so the todo example reads the first bytes to tell whether it is a picture.
+
+A file that stops halfway starts again from the beginning, and only when the app asks.
+
 ## Saving
 
 Mark a message `@vein.Msg(save: true)` and the page changes at once while the server saves it behind. The two sides each have their own code for it: `on` changes the page, and the app's server changes the database, with one `UPDATE` for a tick ([`examples/todoserver/server.blood`](examples/todoserver/server.blood)).

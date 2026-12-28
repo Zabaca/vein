@@ -9,6 +9,13 @@ pub struct TitleTaken { pub done: bool }
 @derive(std.Json)
 pub struct Gone {}
 
+/// What was sent isn't a picture a browser shows.
+@derive(std.Json)
+pub struct NotAPicture {}
+
+/// In bytes.
+pub const LARGEST_PICTURE: u64 = 10_000_000
+
 @derive(vein.Remote)
 pub service Api {
     /// Renames a todo, unless another has that title. Answers the title as saved.
@@ -16,6 +23,11 @@ pub service Api {
 
     /// Remembers in this browser whether finished todos are left out of the list.
     fn hide_done(mut visit: vein.Visit, on: bool)
+
+    /// Puts a picture on a todo, in place of any it had. Answers the picture's address.
+    fn add_photo(id: u64, photo: vein.File) -> str fails { NotAPicture, Gone, vein.Failed }
+
+    fn remove_photo(id: u64) fails { vein.Failed }
 
     /// Deletes a todo from its own page, then goes to the list.
     fn discard(mut visit: vein.Visit, id: u64) fails { vein.Failed }

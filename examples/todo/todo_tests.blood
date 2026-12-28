@@ -22,6 +22,11 @@ layer Fake: Api {
     }
     fn hide_done(mut visit: vein.Visit, on: bool) { visit.set_cookie("hide_done", "$on", .None) }
     fn discard(mut visit: vein.Visit, id: u64) fails { vein.Failed } { visit.redirect("/") }
+    fn add_photo(id: u64, photo: vein.File) -> str fails { NotAPicture, Gone, vein.Failed } {
+        if photo.kind != "image/png" { fail NotAPicture {} }
+        "/photos/$id-${photo.size}"
+    }
+    fn remove_photo(id: u64) fails { vein.Failed } {}
 }
 
 /// Calls the stand-in the way the browser does, everything passing through JSON.
@@ -219,4 +224,26 @@ test "the server fills its own fields, and a page of another version changes not
 test "only marked messages run on the server" {
     assert vein.Msg.saves(Msg.Add) && vein.Msg.saves(Msg.Note { id: 1 })
     assert !vein.Msg.saves(Msg.Draft) && !vein.Msg.saves(Msg.Fill { n: 3 })
+}
+
+fn picks(mut m: Model, file: vein.File) fails { vein.Mismatch, std.json.Bad } {
+    let ev = vein.Event { files: [file.clone()] }
+    vein.Program.on(mut m, Msg.Picture { id: 1 }, mut ev)
+    answer(mut m, ev.calls)?
+}
+
+test "a picture is checked, sent, shown and taken off" {
+    let m = Model { page: Page.Todo { id: 1 }, items: [Item { id: 1, title: "a" }] }
+    let file = vein.File { id: "f", name: "<cat>.png", kind: "image/png", size: LARGEST_PICTURE + 1 }
+    picks(mut m, file)?
+    assert m.notice.contains("over 10 MB") && m.items[0].photo.is_empty()
+    file.size = 5
+    picks(mut m, file)?
+    assert m.notice.is_empty() && m.items[0].photo == "/photos/1-5"
+    assert drawn(m).contains("<img src=\"/photos/1-5\"")
+    answer(mut m, calls(mut m, Msg.NoPicture { id: 1 }, ""))?
+    assert m.items[0].photo.is_empty() && drawn(m).contains("type=\"file\"")
+    file.kind = "text/plain"
+    picks(mut m, file)?
+    assert drawn(m).contains("&lt;cat&gt;.png isn&#39;t a picture") || drawn(m).contains("&lt;cat&gt;.png isn't a picture")
 }

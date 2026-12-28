@@ -1,0 +1,81 @@
+namespace vein.server
+
+const ID: str = "0123456789abcdef0123456789abcdef"
+
+/// The time in minutes, by which files in [[std.sys.MemFs]] are all made at the very start.
+layer Minutes(n: i64): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: n * 60_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {}
+}
+
+fn begun(size: u64) -> str needs { Uploads } { Uploads.begin(size) catch { NotTaken.TooLarge => "too large", NotTaken.Full => "full", _ => "other" } }
+fn adds(id: str, at: u64, piece: [u8]) -> bool needs { Uploads } { (try Uploads.add(id, at, piece)) is .Ok(_) }
+fn there(id: str, size: u64) -> bool needs { Uploads } { (try Uploads.path(vein.File { id: id.clone(), name: "../../x", kind: "", size })) is .Ok(_) }
+
+test "only what looks like an id is one" {
+    assert size_of("$ID-0") == .Some(0) && size_of("$ID-1234") == .Some(1234)
+    for bad in ["", ID, "$ID-", "$ID-x", "$ID-01", "$ID-+1", "$ID-1/../../x", "../$ID-1", "${ID.upper()}-1", "$ID/1", "$ID-99999999999999999999"] { assert size_of(bad) == .None }
+}
+
+test "a file arrives in order, whole, and within its size" {
+    provide { std.sys.MemFs(), std.sys.Random.Live, Minutes(0) } {
+        provide { Uploads.In("waiting", Limits { file: 10, waiting: 25 }) } {
+            assert begun(11) == "too large"
+            let id = begun(6)
+            assert !there(id, 6)
+            assert !adds(id, 1, b"x")
+            assert adds(id, 0, b"abc") && !adds(id, 0, b"abc") && !there(id, 6)
+            assert !adds(id, 3, b"defg")
+            assert adds(id, 3, b"def") && !adds(id, 6, b"g")
+            assert there(id, 6) && !there(id, 5) && !there("$ID-6", 6)
+            assert !adds("$ID-3", 0, b"abc") && !adds("../x", 0, b"abc")
+
+            // 6 are waiting: 19 more fit.
+            let second = begun(10)
+            assert begun(10) == "full"
+            Uploads.forget(second)
+            Uploads.forget("../waiting")
+            assert begun(10) != "full"
+
+            Uploads.keep(vein.File { id: id.clone(), name: "", kind: "", size: 6 }, "kept")?
+            assert !there(id, 6) && std.sys.Fs.read_text("kept")? == "abcdef"
+        }
+    }
+}
+
+test "a file nobody asked for again makes room after ten minutes" {
+    provide { std.sys.MemFs(), std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("waiting")?
+        std.sys.Fs.write("waiting/$ID-20", [])?
+        std.sys.Fs.write("waiting/notes", [])?
+        provide { Minutes(10) } { provide { Uploads.In("waiting", Limits { file: 10, waiting: 25 }) } { assert begun(10) == "full" } }
+        provide { Minutes(11) } { provide { Uploads.In("waiting", Limits { file: 10, waiting: 25 }) } { assert begun(10) != "full" } }
+        assert !std.sys.Fs.exists("waiting/$ID-20")? && std.sys.Fs.exists("waiting/notes")?
+    }
+}
+
+test "empty files count too" {
+    provide { std.sys.MemFs(), std.sys.Random.Live, Minutes(0) } {
+        provide { Uploads.In("waiting", Limits { file: 10, files: 2 }) } {
+            let first = begun(0)
+            assert begun(0) != "full" && begun(0) == "full"
+            assert there(first, 0)
+            Uploads.forget(first)
+            assert begun(0) != "full"
+        }
+    }
+}
+
+test "a whole file waits longer than half a one" {
+    provide { std.sys.MemFs(), std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("waiting")?
+        std.sys.Fs.write("waiting/$ID-3", [1, 2, 3])?
+        std.sys.Fs.write("waiting/$ID-4", [1, 2, 3])?
+        provide { Minutes(59) } { provide { Uploads.In("waiting", Limits { file: 10 }) } { assert begun(1) != "full" } }
+        assert std.sys.Fs.exists("waiting/$ID-3")? && !std.sys.Fs.exists("waiting/$ID-4")?
+        provide { Minutes(61) } { provide { Uploads.In("waiting", Limits { file: 10 }) } { assert begun(1) != "full" } }
+        assert !std.sys.Fs.exists("waiting/$ID-3")?
+    }
+}

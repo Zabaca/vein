@@ -90,6 +90,8 @@ priv const AGREE: u32 = 11
 priv const BACK: u32 = 12
 priv const GOING: u32 = 13
 priv const MARK: u32 = 14
+priv const FILES: u32 = 15
+priv const SENDING: u32 = 16
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -133,7 +135,8 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
         }
         SEND => {
             let m = read<M>(a) ?? return MISFIT
-            let ev = Event { value: text(b) ?? return MISFIT }
+            let ev = Event { value: text(b) ?? return MISFIT, files: app.files.clone() }
+            app.files.clear()
             Program.on(mut app.model, move m, mut ev)
             for c in ev.calls { app.calls.push(c.clone()) }
         }
@@ -168,6 +171,9 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             let to = text(a) ?? return MISFIT
             app.page.going = if to.is_empty() { .None } else { .Some(to) }
         }
+        // What was picked, for the message that follows.
+        FILES => app.files = read<Vec<File>>(a) ?? return MISFIT
+        SENDING => app.page.sending = read<Vec<Sending>>(a) ?? return MISFIT
         // The server ran this message too.
         TOOK => app.taken.push(Taken.Message { msg: text(a) ?? return MISFIT, value: text(b) ?? return MISFIT })
         // Whether the server, whose state has the mark `a`, ended up with what is here. 1 if so.

@@ -5,3 +5,5 @@ test-out/
 *.db
 *.db-shm
 *.db-wal
+*.db-photos/
+*.db-uploads/

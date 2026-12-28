@@ -19,13 +19,16 @@ const OPEN = 0,
   AGREE = 11,
   BACK = 12,
   GOING = 13,
-  MARK = 14
+  MARK = 14,
+  FILES = 15,
+  SENDING = 16
 const MISFIT = 1
 
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
 // state, a list of texts): the app starts from the same state, finds nothing to change, and just begins to listen.
-// `live` keeps a connection open on which the server says when to look for changes made elsewhere; leave it out for none.
-// Without a server, `call` may be a function that answers the app's server functions in its place.
+// `upload` is where files go. `live` keeps a connection open on which the server says when to look for changes made elsewhere; leave it out for none.
+// Without a server, `call` may be a function that answers the app's server functions in its place; its second
+// argument finds the file behind an id.
 export async function mount(root, wasm, { call, ...rest } = {}) {
   const server = rest.kept === undefined ? null : rest
   const {
@@ -108,24 +111,81 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     // Moving an element drops its focus in browsers without moveBefore.
     if (focused !== document.activeElement && focused?.isConnected && root.contains(focused)) focused.focus({ preventScroll: true })
   }
-  function send(msg, value = '', typing = false) {
+  function send(msg, value = '', typing = false, picked = []) {
+    if (picked.length) run(FILES, JSON.stringify(picked.map(name)))
     run(SEND, msg, value)
     render()
     if (server && run(SAVES, msg)) keep(msg, value, typing)
-    for (const c of JSON.parse(text(CALLS) || '[]')) waiting.push({ call: c })
+    for (const c of JSON.parse(text(CALLS) || '[]')) {
+      const has = [...files.keys()].filter(id => c.args.some(a => a.includes(`"${id}"`)))
+      if (has.length && server) upload(c, has)
+      else waiting.push({ call: c })
+    }
     post()
+  }
+
+  // The files picked on this page, by the id that stands for each in the app.
+  const files = new Map()
+  let named = 0
+  function name(blob) {
+    const file = { id: `file-${++named}-${Math.random().toString(36).slice(2)}`, name: blob.name, kind: blob.type, size: blob.size }
+    files.set(file.id, { file, blob })
+    return file
+  }
+  // Sends a call's files, then the call, with each file under the id the server gave it. Saves go on meanwhile.
+  const sending = new Set()
+  function progress() {
+    run(SENDING, JSON.stringify([...sending]))
+    render()
+  }
+  async function upload(c, has) {
+    const path = here,
+      items = has.map(id => ({ ...files.get(id), to: null, now: { path: path.split('?')[0], file: files.get(id).file, sent: 0 } }))
+    for (const i of items) sending.add(i.now)
+    progress()
+    for (const i of items) if (!(i.to = await transfer(i, path))) break
+    for (const i of items) sending.delete(i.now)
+    progress()
+    if (items.some(i => !i.to)) {
+      for (const i of items) if (i.to) giveUp(i.to)
+      return reply(c, null)
+    }
+    const args = c.args.map(a => items.reduce((a, i) => a.replaceAll(`"${i.file.id}"`, `"${i.to}"`), a))
+    waiting.push({ call: c, as: { ...c, args }, files: items.map(i => i.to), from: path })
+    post()
+  }
+  // Has the server delete a file whose call won't come.
+  const giveUp = id => fetch(`${server.upload}/${id}`, { method: 'DELETE' }).catch(() => {})
+  // Sends one file in pieces, larger ones on a faster connection, and answers its id on the server, or null.
+  async function transfer({ file, blob, now }, path) {
+    const to = (await hit(server.upload, { path, file }))?.id,
+      stop = () => (giveUp(to), null)
+    for (let at = 0, size = 1 << 17; to && at < blob.size;) {
+      const began = performance.now(),
+        body = blob.slice(at, at + size)
+      try {
+        const headers = { 'content-type': 'application/octet-stream', 'x-vein-from': at }
+        if (!(await fetch(`${server.upload}/${to}`, { method: 'POST', headers, body })).ok) return stop()
+      } catch {
+        return stop()
+      }
+      now.sent = at += body.size
+      progress()
+      if (performance.now() - began < 300) size = Math.min(size * 2, 1 << 20)
+    }
+    return to ?? null
   }
   function reply(c, answer) {
     run(REPLY, JSON.stringify(c), answer ? JSON.stringify(answer) : '')
     render()
   }
   // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice.
-  async function hit(url, body) {
+  async function hit(url, body, by = me) {
     try {
       const r = await fetch(url, {
         method: 'POST',
         keepalive: true,
-        headers: { 'content-type': 'application/json', 'x-vein-by': me },
+        headers: { 'content-type': 'application/json', 'x-vein-by': by },
         body: JSON.stringify(body),
       })
       return r.ok ? await r.json() : null
@@ -167,14 +227,21 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       stale = false
     do {
       while (waiting.length) {
-        const { call: c, msg, value } = waiting[0],
-          path = here
+        const { call: c, as = c, files: sent = [], from: path = here, msg, value } = waiting[0],
+          // Its files took so long that another page is open. The server isn't told who asks, or it would take this for
+          // the page the call came from; what it answers about that page is of no use here.
+          away = path !== here
         const d = !c
           ? await hit(server.act, { path, msg, value })
           : typeof call === 'function'
-            ? { answer: await call(c) }
-            : await hit(call, { path, call: c })
+            ? { answer: await call(c, id => files.get(id)?.blob) }
+            : await hit(call, { path, call: as, files: sent }, away ? '' : me)
         waiting.shift()
+        if (away) {
+          reply(c, d?.answer)
+          behind = true
+          continue
+        }
         if (d?.at) last = d
         if (c) reply(c, d?.answer)
         else if (d) {
@@ -201,6 +268,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     // One that seems to have failed may have run.
     if (failed.length && server?.live) behind = true
     for (const go of idle.splice(0)) go(!failed.length)
+    // A link clicked meanwhile wins over what the save says about the page it leaves.
+    if (leaving) return
     if (to) visit(to)
     else if (gone)
       location.reload() // removed on another device
@@ -208,9 +277,11 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   // The state of the page at `path`, or null when the server can't be reached.
   // With the mark `at` of what this page has, the answer leaves out a state that is the same.
+  // One that never comes counts as none: a page that waited for it would show no changes any more.
   async function load(path, at = '') {
     try {
-      const r = await fetch(server.data, { headers: { 'x-vein-path': path, 'x-vein-at': at, 'x-vein-by': me } })
+      const signal = AbortSignal.timeout(20_000)
+      const r = await fetch(server.data, { signal, headers: { 'x-vein-path': path, 'x-vein-at': at, 'x-vein-by': me } })
       return r.ok ? await r.json() : null
     } catch {
       return null
@@ -225,12 +296,15 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   let line = null,
     behind = false,
     following = false,
+    again = () => {},
     leaving = false,
+    off = false, // to an address that is no page of the app, which nothing here may get in the way of
     turn = 0 // counts saves and visits: what was fetched before one is out of date after it
   async function follow() {
     behind = true
-    if (following) return
+    if (following) return again()
     following = true
+    let pause = 2000
     // A save or a visit under way comes first, and starts this again when it is done.
     while (behind && !posting && !leaving) {
       behind = false
@@ -239,11 +313,21 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       if (mine !== turn || leaving) behind = true
       else if (d?.kept) {
         if (fill(RESTORE, d)) render()
+      } else if (d && off && (d.to || d.gone)) {
+        behind = true
+        break
       } else if (d?.to) visit(d.to)
       else if (d?.gone) location.reload()
       else if (!d) {
         behind = true
-        await new Promise(go => setTimeout(go, 2000))
+        const next = Math.min(pause * 2, 30_000)
+        // News means that the server is there, so it ends the wait.
+        pause = await new Promise(go => {
+          again = () => go(2000)
+          setTimeout(go, pause, next)
+        })
+        again = () => {}
+        if (document.visibilityState === 'hidden') break // it asks again when it is back in sight
       }
     }
     following = false
@@ -287,6 +371,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       path = url.pathname + url.search
     let d = null
     leaving = true
+    off = false
     going(path)
     do {
       const ok = await saved()
@@ -299,8 +384,9 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     if (d?.kept == null) {
       // No such page, or no server: let the browser show it. This page stays when that turns out to be a download.
       location.assign(href)
-      going()
-      return setTimeout(() => mine === asked && stay(), 3000)
+      off = true
+      setTimeout(() => mine === asked && ((off = false), behind && follow()), 30_000)
+      return stay()
     }
     if (y === undefined) {
       history.replaceState({ y: scrollY }, '')
@@ -309,6 +395,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     here = address()
     turn++
     leaving = false
+    files.clear()
     run(GOING)
     if (fill(VISIT, d)) render()
     listen()
@@ -343,11 +430,12 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         const name = names.find(n => el.hasAttribute(n))
         if (!name) continue
         if (type === 'submit') ev.preventDefault()
-        return send(
-          el.getAttribute(name),
-          type === 'keydown' ? ev.key : ((type === 'submit' ? ev.target.elements[0]?.value : ev.target.value) ?? ''),
-          type === 'input',
-        )
+        const from = type === 'submit' ? [...ev.target.elements] : [ev.target],
+          picked = type === 'submit' || type === 'change' ? from.flatMap(f => [...(f.files ?? [])]) : []
+        send(el.getAttribute(name), type === 'keydown' ? ev.key : (from[0]?.value ?? ''), type === 'input', picked)
+        // So that picking the same file again is a change too. One in a form stays for the form to send.
+        if (type === 'change' && picked.length && !ev.target.form?.closest('[data-v-submit]')) ev.target.value = ''
+        return
       }
     })
   reorder(root, (el, key) => send(el.getAttribute('data-v-reorder'), key))
@@ -357,7 +445,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     if (run(RESTORE, JSON.stringify(server.kept)) === MISFIT) throw Error('the page and the app are different versions')
     strip(root)
     for (const el of root.querySelectorAll('input, textarea'))
-      if (el.value !== el.defaultValue)
+      if (el.type === 'file' ? el.files.length : el.value !== el.defaultValue)
         early.push([
           el,
           el.value,
@@ -366,7 +454,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   render()
   for (const [el, value, caret] of early)
-    if (el.isConnected) {
+    if (el.isConnected && el.type === 'file') el.dispatchEvent(new Event('change', { bubbles: true }))
+    else if (el.isConnected) {
       el.value = value
       el.dispatchEvent(new Event('input', { bubbles: true }))
       if (caret) el.setSelectionRange(...caret)

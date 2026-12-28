@@ -9,6 +9,8 @@ pub struct Event {
     /// The control's value (`""` for elements without one). For `reorder`, the `vein.key` of the row
     /// whose place the dragged row takes.
     pub value: str = ""
+    /// What was picked in a file input, or in all of a form's when it is submitted.
+    pub files: Vec<File> = []
     /// Server functions to call once the message is done; an app adds them with `Api.Ask.<function>`.
     pub calls: Vec<Call> = []
 }
@@ -38,5 +40,7 @@ pub struct App<S> {
     priv sure: Vec<str> = []
     priv taken: Vec<Taken> = []
     pub calls: Vec<Call> = []
+    /// For the next message.
+    priv files: Vec<File> = []
     priv text: str = ""
 }

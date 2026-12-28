@@ -24,6 +24,8 @@ pub enum Msg {
     Bump
     Hide
     Discard { id: u64 }
+    Picture { id: u64 }
+    NoPicture { id: u64 }
 }
 
 /// Every page and its address. The browser and the server both read addresses with [[route]].
@@ -46,6 +48,8 @@ pub struct Item {
     pub title: str
     pub done: bool = false
     pub note: str = ""
+    /// The address of its picture, or empty.
+    pub photo: str = ""
 }
 
 @derive(Eq, Hash)
@@ -128,7 +132,25 @@ fn row(t: Item, edit: Option<Edit>, refused: Option<Edit>) -> html.Html {
     """
 }
 
-fn one(t: Item, edit: Option<Edit>, refused: Option<Edit>, notice: str) -> html.Html {
+/// The picture with a way to take it off, how far a new one is, or a way to add one.
+fn picture(t: Item, sending: Vec<vein.Sending>) -> html.Html {
+    for s in sending {
+        if s.path != "/todo/${t.id}" { continue }
+        return vein"""
+        <label class="photo">Sending ${s.file.name}<progress max="${s.file.size}" value="${s.sent}"></progress></label>
+        """
+    }
+    if t.photo.is_empty() {
+        return vein"""
+        <label class="photo pick">Add a picture<input type="file" accept="image/png, image/jpeg, image/gif, image/webp" @change=${Msg.Picture { id: t.id }}></label>
+        """
+    }
+    vein"""
+    <figure class="photo"><img src="${t.photo}" alt="Picture for ${t.title}"><button @click=${Msg.NoPicture { id: t.id }}>Remove picture</button></figure>
+    """
+}
+
+fn one(t: Item, edit: Option<Edit>, refused: Option<Edit>, notice: str, sending: Vec<vein.Sending>) -> html.Html {
     vein"""
     <nav><a href="/">‹ All todos</a></nav>
     <h1>${t.title}</h1>
@@ -138,6 +160,7 @@ fn one(t: Item, edit: Option<Edit>, refused: Option<Edit>, notice: str) -> html.
         <div class="title">${rename(t, edit, refused)}</div>
       </div>
       <label>Notes<textarea rows="6" placeholder="Saved as you type" @input=${Msg.Note { id: t.id }}>\n${t.note}</textarea></label>
+      ${picture(t, sending)}
       <button class="discard" @click=${Msg.Discard { id: t.id }}>Delete this todo</button>
       <p class="problem notice" role="alert">$notice</p>
     </section>
@@ -215,7 +238,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
     fn draw(m: Model, mut page: vein.Page) -> html.Html {
         let shown = match m.page {
             Page.List => list(m, mut page)
-            Page.Todo { .. } => if m.items.is_empty() { html.Html.empty() } else { one(m.items[0], m.edit, m.refused, m.notice) }
+            Page.Todo { .. } => if m.items.is_empty() { html.Html.empty() } else { one(m.items[0], m.edit, m.refused, m.notice, page.sending) }
         }
         vein"""
         <div class="going" role="progressbar" aria-label="Loading" ${html.flag("hidden", page.going is .None)}></div>${shown}
@@ -255,6 +278,14 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.Cancel => m.edit = .None
             Msg.Hide => { m.hide = !m.hide; Api.Ask.hide_done(mut ev, m.hide) }
             Msg.Discard { id } => Api.Ask.discard(mut ev, id)
+            Msg.Picture { id } => {
+                m.notice = ""
+                let .Some(file) = ev.files.get_view(0) else { return }
+                if file.size > LARGEST_PICTURE { m.notice = "That picture is over ${LARGEST_PICTURE / 1_000_000} MB."; return }
+                let photo = file.clone()
+                Api.Ask.add_photo(mut ev, id, photo)
+            }
+            Msg.NoPicture { id } => { m.notice = ""; Api.Ask.remove_photo(mut ev, id) }
             Msg.Note { id } => { for t in mut m.items { if t.id == id { t.note = ev.value.clone() } } }
             Msg.Fill { n } => {
                 m.items.clear()
@@ -281,6 +312,12 @@ impl vein.Program<Msg, Api.Reply> for Model {
             .RenameFailed { id, title } => refuse(mut m, id, title, "Couldn't reach the server. Press Enter to try again.")
             .HideDone { .. } => ()
             .HideDoneFailed { on } => { m.hide = !on; m.notice = "Couldn't reach the server. Try again." }
+            .AddPhoto { id, value, .. } => { for t in mut m.items { if t.id == id { t.photo = value.clone() } } }
+            .AddPhotoNotAPicture { photo, .. } => m.notice = "${photo.name} isn't a picture this can show."
+            .AddPhotoGone { .. } => m.notice = "That todo was removed on another device."
+            .AddPhotoFailed { photo, .. } => m.notice = "${photo.name} didn't arrive. Try again."
+            .RemovePhoto { id } => { for t in mut m.items { if t.id == id { t.photo = "" } } }
+            .RemovePhotoFailed { .. } => m.notice = "Couldn't reach the server. Try again."
             // The server sends the browser back to the list.
             .Discard { .. } => ()
             .DiscardFailed { .. } => m.notice = "Couldn't reach the server. Try again."

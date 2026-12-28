@@ -88,16 +88,14 @@ await c.keyboard.press('Escape')
 // a save made while that fetch is under way
 let go
 const held = new Promise(f => (go = f))
+let caught = 0
 // Only that one waits: what the save fetches gets through before it.
-await c.route(
-  '**/_vein/data',
-  async r => {
-    const answer = await r.fetch()
-    await held
-    await r.fulfill({ response: answer })
-  },
-  { times: 1 },
-)
+await c.route('**/_vein/data', async r => {
+  if (caught++) return r.continue()
+  const answer = await r.fetch()
+  await held
+  await r.fulfill({ response: answer })
+})
 const asked = c.waitForRequest('**/_vein/data')
 await a.locator('.check').nth(3).click()
 await asked
@@ -107,6 +105,7 @@ await c.waitForTimeout(200)
 go()
 await c.waitForTimeout(400)
 await has(a, 'Saved during the fetch')
+await c.unroute('**/_vein/data')
 ok(
   'an old state that arrives after a save here is not shown',
   (await names(c)).at(-1) === 'Saved during the fetch' &&
@@ -206,6 +205,26 @@ await a.route('**/_vein/data', r => r.abort(), { times: 1 })
 await post('After a lost fetch')
 await has(a, 'After a lost fetch')
 ok('a fetch that fails is made again', true)
+let failing = true
+await a.route('**/_vein/data', r => (failing ? r.abort() : r.continue()))
+await post('While fetches fail')
+await a.waitForTimeout(2500) // now it waits for 4 s
+failing = false
+const before = Date.now()
+await post('News')
+await has(a, 'News')
+ok('news ends the wait for the next try', Date.now() - before < 1000, Date.now() - before)
+await a.unroute('**/_vein/data')
+await a.evaluate(() => {
+  const real = AbortSignal.timeout.bind(AbortSignal)
+  AbortSignal.timeout = ms => real(ms / 100)
+})
+let unanswered = 0
+await a.route('**/_vein/data', r => unanswered++ && r.continue())
+await post('After a fetch without an answer')
+await has(a, 'After a fetch without an answer')
+await a.unroute('**/_vein/data')
+ok('and so is one that never gets an answer', unanswered > 1)
 await a.route(
   '**/_vein/act',
   async r => {
@@ -222,7 +241,10 @@ ok('a save whose answer is lost shows in the end, once', (await names(a)).filter
 // leaving a page just as it is removed elsewhere
 await a.locator('.open').last().click()
 await a.waitForSelector('textarea')
-await a.route('**/_vein/data', async r => (r.request().headers()['x-vein-path'] === '/' && (await Bun.sleep(500)), await r.continue()))
+await a.route(
+  '**/_vein/data',
+  async r => (r.request().headers()['x-vein-path'] === '/' && (await Bun.sleep(500)), await r.continue().catch(() => {})),
+)
 await a.locator('nav a').click()
 const id = Number(new URL(a.url()).pathname.split('/')[2])
 await fetch(u + '_vein/act', {
@@ -233,6 +255,42 @@ await fetch(u + '_vein/act', {
 await a.waitForSelector('ul')
 ok('a link just clicked leads where it says, though its page was removed meanwhile', a.url() === u, a.url())
 await a.unroute('**/_vein/data')
+
+// the same with a save under way, and with a slow link that leaves the app
+const remove = async () =>
+  fetch(u + '_vein/act', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      path: '/',
+      msg: JSON.stringify({ Remove: { id: Number(new URL(a.url()).pathname.split('/')[2]) } }),
+      value: '',
+    }),
+  })
+await a.locator('.open').last().click()
+await a.waitForSelector('textarea')
+await a.route('**/_vein/act', async r => (await Bun.sleep(400), await r.continue()), { times: 1 })
+await a.locator('.check').click()
+await remove()
+await a.locator('nav a').click()
+await a.waitForSelector('ul')
+ok('and with a save under way', a.url() === u, a.url())
+await a.locator('.open').last().click()
+await a.waitForSelector('textarea')
+await a.route('**/slow', async r => (await Bun.sleep(1500), await r.fulfill({ body: 'arrived', contentType: 'text/plain' })))
+await a.evaluate(() => {
+  const l = Object.assign(document.createElement('a'), { href: '/slow' })
+  document.getElementById('app').append(l)
+  l.click()
+})
+await a.waitForTimeout(300)
+await remove()
+await a.waitForURL('**/slow')
+ok('and with a slow link that leaves the app', (await a.textContent('body')) === 'arrived')
+await a.unroute('**/slow')
+await a.goto(u)
+await a.waitForFunction('window.ready')
+await a.waitForTimeout(100)
 
 // a link to a file
 const file = a.waitForEvent('download')

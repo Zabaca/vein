@@ -2,18 +2,21 @@
 namespace todoserver
 
 @derive(sql.Row)
-struct Row { id: i64, title: str, done: bool, note: str }
+struct Row { id: i64, title: str, done: bool, note: str, photo: str }
 
 @derive(sql.Row)
 struct Place { place: i64 }
 
-const MIGRATIONS: [sql.Migration; 3] = [
+const MIGRATIONS: [sql.Migration; 4] = [
     sql.Migration { version: 1, name: "list", up: "CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL, place INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS counter(next_id INTEGER NOT NULL)" },
     sql.Migration { version: 2, name: "notes", up: "ALTER TABLE items ADD COLUMN note TEXT NOT NULL DEFAULT ''" },
     sql.Migration { version: 3, name: "gaps", up: "UPDATE items SET place = place * 1024" },
+    sql.Migration { version: 4, name: "pictures", up: "ALTER TABLE items ADD COLUMN photo TEXT NOT NULL DEFAULT ''" },
 ]
 
-fn item(r: Row) -> todo.Item { todo.Item { id: r.id.to_u64(), title: r.title.clone(), done: r.done, note: r.note.clone() } }
+fn item(r: Row) -> todo.Item { todo.Item { id: r.id.to_u64(), title: r.title.clone(), done: r.done, note: r.note.clone(), photo: address(r.photo) } }
+
+fn address(photo: str) -> str { if photo.is_empty() { "" } else { "/photos/$photo" } }
 
 /// A new database opens with the sample rows.
 fn prepare() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -27,8 +30,8 @@ fn prepare() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
 /// What one page needs, and no more: the list leaves the notes behind, a todo's page reads one row.
 fn load(page: todo.Page) -> Option<todo.Model> needs { sql.Db } fails { sql.Error } {
     let rows = match page {
-        todo.Page.List => sql"SELECT id, title, done, '' AS note FROM items ORDER BY place".query_as<Row>()?
-        todo.Page.Todo { id } => sql"SELECT id, title, done, note FROM items WHERE id = ${id.to_i64()}".query_as<Row>()?
+        todo.Page.List => sql"SELECT id, title, done, '' AS note, '' AS photo FROM items ORDER BY place".query_as<Row>()?
+        todo.Page.Todo { id } => sql"SELECT id, title, done, note, photo FROM items WHERE id = ${id.to_i64()}".query_as<Row>()?
     }
     if page is todo.Page.Todo { .. } { if rows.is_empty() { return .None } }
     let next = sql"SELECT next_id FROM counter".scalar<i64>()?
@@ -92,16 +95,42 @@ fn move_onto(id: i64, onto: i64) needs { sql.Db } fails { sql.Error } {
 }
 
 fn spread() needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT id, title, done, note FROM items ORDER BY place".query_as<Row>()?
+    let rows = sql"SELECT id, title, done, note, photo FROM items ORDER BY place".query_as<Row>()?
     for i in 0..rows.len() { let _ = sql"UPDATE items SET place = ${(i.to_i64() + 1) * GAP} WHERE id = ${rows[i].id}".exec()? }
 }
 
-/// The app's server functions.
-pub layer Live: todo.Api needs { sql.Db } {
+/// What a picture's file is called, or none when it is no picture: its first bytes tell, not what the browser says.
+fn picture_name(file: vein.File) -> Option<str> needs { vein.server.Uploads, std.sys.Fs } fails { vein.Failed } {
+    let path = vein.server.Uploads.path(file)?
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => fail vein.Failed {} }
+    let head = std.bytes.Bytes.new()
+    let read = try std.sys.Fs.read_at(fd, 0, 12, mut head)
+    std.sys.Fs.close(move fd) catch { _ => fail vein.Failed {} }
+    if read is .Err(_) { fail vein.Failed {} }
+    let b = head.view_of()
+    let kind = if b.starts_with([137, 80, 78, 71, 13, 10, 26, 10]) { "png" }
+        else if b.starts_with([255, 216, 255]) { "jpg" }
+        else if b.starts_with([71, 73, 70, 56]) { "gif" }
+        else if b.len() == 12 && b.starts_with([82, 73, 70, 70]) && b[8..12].starts_with([87, 69, 66, 80]) { "webp" }
+        else { return .None }
+    // The id is one nobody can guess.
+    .Some("${file.id[0..32]}.$kind")
+}
+
+fn picture_of(id: u64) -> str needs { sql.Db } fails { vein.Failed } {
+    let rows = sql"SELECT id, title, done, '' AS note, photo FROM items WHERE id = ${id.to_i64()}".query_as<Row>() catch { _ => fail vein.Failed {} }
+    if rows.is_empty() { "" } else { rows[0].photo.clone() }
+}
+
+/// Deletes the file of a picture nothing shows any more.
+fn drop_picture(photos: str, name: str) needs { std.sys.Fs } { if !name.is_empty() { let _ = try std.sys.Fs.remove("$photos/$name") } }
+
+/// The app's server functions. Pictures are files in the folder `photos`.
+pub layer Live(photos: str): todo.Api needs { sql.Db, vein.server.Uploads, std.sys.Fs } {
     fn rename(id: u64, title: str) -> str fails { todo.TitleTaken, todo.Gone, vein.Failed } {
         let title = title.trim()
         let key = id.to_i64()
-        let other = sql"SELECT id, title, done, '' AS note FROM items WHERE title = $title COLLATE NOCASE AND id <> $key LIMIT 1".query_as<Row>() catch { _ => fail vein.Failed {} }
+        let other = sql"SELECT id, title, done, '' AS note, '' AS photo FROM items WHERE title = $title COLLATE NOCASE AND id <> $key LIMIT 1".query_as<Row>() catch { _ => fail vein.Failed {} }
         if !other.is_empty() { fail todo.TitleTaken { done: other[0].done } }
         let changed = sql"UPDATE items SET title = $title WHERE id = $key".exec() catch { _ => fail vein.Failed {} }
         if changed == 0 { fail todo.Gone {} }
@@ -112,8 +141,26 @@ pub layer Live: todo.Api needs { sql.Db } {
         if on { visit.set_cookie("hide_done", "1", .Some(365 * 24 * 60 * 60)) } else { visit.clear_cookie("hide_done") }
     }
 
+    fn add_photo(id: u64, photo: vein.File) -> str fails { todo.NotAPicture, todo.Gone, vein.Failed } {
+        let name = picture_name(photo)? ?? fail todo.NotAPicture {}
+        let old = picture_of(id)?
+        vein.server.Uploads.keep(photo, "$photos/$name")?
+        let changed = sql"UPDATE items SET photo = $name WHERE id = ${id.to_i64()}".exec() catch { _ => { drop_picture(photos, name); fail vein.Failed {} } }
+        drop_picture(photos, if changed == 0 { name } else { old })
+        if changed == 0 { fail todo.Gone {} }
+        address(name)
+    }
+
+    fn remove_photo(id: u64) fails { vein.Failed } {
+        let old = picture_of(id)?
+        let _ = sql"UPDATE items SET photo = '' WHERE id = ${id.to_i64()}".exec() catch { _ => fail vein.Failed {} }
+        drop_picture(photos, old)
+    }
+
     fn discard(mut visit: vein.Visit, id: u64) fails { vein.Failed } {
+        let old = picture_of(id)?
         let _ = sql"DELETE FROM items WHERE id = ${id.to_i64()}".exec() catch { _ => fail vein.Failed {} }
+        drop_picture(photos, old)
         visit.redirect("/")
     }
 }
@@ -141,7 +188,7 @@ fn preview(title: str, address: str) -> html.Html {
     """
 }
 
-pub layer Todos: vein.server.Backend needs { sql.Db, todo.Api } {
+pub layer Todos(photos: str): vein.server.Backend needs { sql.Db, todo.Api, std.sys.Fs } {
     fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
         // One address per page: `/todo/5/` is `/todo/5`.
         if visit.path.len() > 1 && visit.path.ends_with("/") {
@@ -159,9 +206,14 @@ pub layer Todos: vein.server.Backend needs { sql.Db, todo.Api } {
     }
 
     fn route(mut visit: vein.Visit, at: str, req: http.Request) -> Option<http.Response> fails { vein.Failed } {
+        let picture = "GET /photos/"
+        if at.starts_with(picture) {
+            let options = http.FileOptions { index: .None, cache_control: .Some("private, max-age=31536000, immutable") }
+            return .Some(http.serve_file(std.path.OsPath.from_str(photos), at[picture.len()..at.len()], req, options))
+        }
         match at {
             "GET /todos.csv" => {
-                let rows = sql"SELECT id, title, done, note FROM items ORDER BY place".query_as<Row>() catch { _ => fail vein.Failed {} }
+                let rows = sql"SELECT id, title, done, note, photo FROM items ORDER BY place".query_as<Row>() catch { _ => fail vein.Failed {} }
                 .Some(csv(rows))
             }
             // For other programs. A page can't send this content type to another site, so none can add todos here.
@@ -195,7 +247,9 @@ pub layer Todos: vein.server.Backend needs { sql.Db, todo.Api } {
 
     fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } {
         let m = vein.server.message<todo.Msg>(msg)?
+        let old = if m is .Remove { id } { picture_of(id)? } else { "" }
         run(m, value) catch { _ => fail vein.Failed {} }
+        drop_picture(photos, old)
     }
 
     fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch } { todo.Api.Wire.serve(call, mut visit)? }
@@ -207,9 +261,13 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error } {
         let args = std.os.args()
         if args.len() < 3 { std.sys.Stdio.eprintln("usage: todoserver [ADDRESS:]PORT DATABASE FILES [https://SITE ...]"); return 2 }
         let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sites: args[3..args.len()].to_vec() }
-        provide { sql.sqlite.Open(args[1], .{}) } {
+        // Beside the database, and on the same disk as each other.
+        let photos = "${args[1]}-photos"
+        std.sys.Fs.make_dir_all(photos)?
+        let limits = vein.server.Limits { file: todo.LARGEST_PICTURE }
+        provide { sql.sqlite.Open(args[1], .{}), vein.server.Uploads.In("${args[1]}-uploads", limits) } {
             prepare()?
-            provide { Live, Todos } {
+            provide { Live(photos), Todos(photos) } {
                 std.sys.Stdio.eprintln("listening on ${settings.listen}")
                 vein.server.serve(settings) catch {
                     vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
