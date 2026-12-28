@@ -10,14 +10,14 @@ struct Place { place: i64 }
 const MIGRATIONS: [sql.Migration; 3] = [
     sql.Migration { version: 1, name: "list", up: "CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL, place INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS counter(next_id INTEGER NOT NULL)" },
     sql.Migration { version: 2, name: "notes", up: "ALTER TABLE items ADD COLUMN note TEXT NOT NULL DEFAULT ''" },
-    sql.Migration { version: 3, name: "gaps", up: "UPDATE items SET place = place * 1024; CREATE INDEX items_place ON items(place)" },
+    sql.Migration { version: 3, name: "gaps", up: "UPDATE items SET place = place * 1024" },
 ]
 
 fn item(r: Row) -> todo.Item { todo.Item { id: r.id.to_u64(), title: r.title.clone(), done: r.done, note: r.note.clone() } }
 
 /// A new database opens with the sample rows.
 fn prepare() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let _ = sql.migrate(MIGRATIONS[0..2])?
+    let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
     if sql"SELECT count(*) FROM counter".scalar<i64>()? == 0 {
         let _ = sql"INSERT INTO counter(next_id) VALUES(1)".exec()?
         for t in vein.Program.start<todo.Model>().items { run(todo.Msg.Add, t.title)? }

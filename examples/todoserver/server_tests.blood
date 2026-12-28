@@ -29,6 +29,18 @@ fn rename(id: u64, title: str) -> str needs { sql.Db } fails { vein.Mismatch } {
     "${a.kind} ${a.body}"
 }
 
+test "a list from before the gaps gets them, in the same order" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(MIGRATIONS[0..2])?
+        for i in 0i64..3 { let _ = sql"INSERT INTO items(id, title, done, place) VALUES(${9 - i}, 't', 0, $i)".exec()? }
+        let _ = sql"INSERT INTO counter(next_id) VALUES(10)".exec()?
+        prepare()?
+        let places: Vec<str> = sql"SELECT place FROM items ORDER BY place".query_as<Place>()?.map { p => "${p.place}" }
+        assert std.text.join(places, " ") == "0 1024 2048"
+        assert load_all()?.items.map { t => t.id } == [9, 8, 7]
+    }
+}
+
 test "messages are saved in order, and a page loads only what it needs" {
     provide { std.sys.Clock.Live, sql.sqlite.Memory } {
         prepare()?

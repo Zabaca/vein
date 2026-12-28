@@ -101,7 +101,7 @@ Mark a message `@vein.Msg(save: true)` and the page changes at once while the se
 
 The server answers with a short mark of the state it ended up with. If the browser's own state has the same mark, nothing more is sent. If not, because another device changed something or the two disagree, the browser fetches the page's data and shows that. A save that fails is undone on the page, and the app is told which.
 
-Ticking a todo in a list of 1,000 takes the server 0.7 ms and sends 0.1 KB back.
+Ticking a todo in a list of 1,000 takes the server about 0.3 ms, and it sends 0.1 KB back.
 
 ## Run it
 
