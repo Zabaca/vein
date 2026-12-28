@@ -72,9 +72,9 @@ fn cut(text: str, mark: str) -> Option<(str, str)> {
     .Some((text[0..at].clone(), text[at + mark.len()..text.len()].clone()))
 }
 
-/// The request as an app sees it, for the page at `address` (which may carry a `?query`).
-fn visit_of(req: http.Request, address: str) -> vein.Visit {
-    let v = vein.Visit { path: address.clone() }
+/// The request as an app sees it, for the page at `address` (which may carry a `?query`), reached at `origin`.
+fn visit_of(req: http.Request, origin: str, address: str) -> vein.Visit {
+    let v = vein.Visit { path: address.clone(), origin: origin.clone() }
     if cut(address, "?") is .Some(p) {
         v.query = http.Form.parse(p.1)
         v.path = p.0.clone()
@@ -104,11 +104,10 @@ fn visit_of(req: http.Request, address: str) -> vein.Visit {
 /// Adds what the app set on `visit`. Nothing here may be cached: it is one visitor's.
 fn send(move r: http.Response, visit: vein.Visit) -> http.Response {
     let out = (move r).with_header("cache-control", "no-store")
-    let host = vein.Visit.header(visit, "host") ?? ""
-    // A cookie marked secure is dropped by some browsers over plain http, which only this machine may use.
-    let local = is_local(host)
+    // Some browsers drop a cookie marked secure when it comes over plain http.
+    let secure = visit.origin.starts_with("https://")
     for c in visit.set {
-        let .Some(line) = http.Cookie.format(c.name, c.value, http.CookieOptions { secure: !local, max_age: c.max_age }) else { return http.Response.status(500) }
+        let .Some(line) = http.Cookie.format(c.name, c.value, http.CookieOptions { secure, max_age: c.max_age }) else { return http.Response.status(500) }
         out = (move out).with_added_header("set-cookie", line)
     }
     out
@@ -126,8 +125,8 @@ fn state(mut visit: vein.Visit, answer: Option<vein.Answer>, whole: bool) -> Opt
     .Some(move r)
 }
 
-fn data(req: http.Request) -> http.Response needs { Backend } {
-    let visit = visit_of(req, req.header("x-vein-path") ?? "/")
+fn data(req: http.Request, origin: str) -> http.Response needs { Backend } {
+    let visit = visit_of(req, origin, req.header("x-vein-path") ?? "/")
     let .Some(d) = state(mut visit, .None, true) else { return http.Response.status(500) }
     send(http.Response.json(200, d), visit)
 }
@@ -135,20 +134,20 @@ fn data(req: http.Request) -> http.Response needs { Backend } {
 /// Another site can't send this content type here without asking first, so it can't act for the user.
 fn ours(req: http.Request) -> bool { (req.header("content-type") ?? "").starts_with("application/json") }
 
-fn call(req: http.Request) -> http.Response needs { Backend } {
+fn call(req: http.Request, origin: str) -> http.Response needs { Backend } {
     if !ours(req) { return http.Response.status(415) }
     let a = req.json<Ask>() catch { _ => return http.Response.status(422) }
-    let visit = visit_of(req, a.path)
+    let visit = visit_of(req, origin, a.path)
     let answer = Backend.call(mut visit, a.call) catch { _ => return http.Response.status(422) }
     // It has run, so its answer goes back even if the page can't be loaded after it.
     let d = state(mut visit, .Some(answer.clone()), false) ?? Data { answer: .Some(answer) }
     send(http.Response.json(200, d), visit)
 }
 
-fn act(req: http.Request) -> http.Response needs { Backend } {
+fn act(req: http.Request, origin: str) -> http.Response needs { Backend } {
     if !ours(req) { return http.Response.status(415) }
     let a = req.json<Act>() catch { _ => return http.Response.status(422) }
-    let visit = visit_of(req, a.path)
+    let visit = visit_of(req, origin, a.path)
     Backend.act(mut visit, a.msg, a.value) catch {
         Refused { .. } => return http.Response.status(422)
         _ => return http.Response.status(500)
@@ -156,10 +155,10 @@ fn act(req: http.Request) -> http.Response needs { Backend } {
     send(http.Response.json(200, state(mut visit, .None, false) ?? Data {}), visit)
 }
 
-fn page(req: http.Request) -> http.Response needs { Backend } {
+fn page(req: http.Request, origin: str) -> http.Response needs { Backend } {
     let path = std.text.from_utf8_slice(req.path()) catch { _ => return missing() }
     let query = std.text.from_utf8_slice(req.query()) catch { _ => return missing() }
-    let visit = visit_of(req, if query.is_empty() { path.clone() } else { "$path?$query" })
+    let visit = visit_of(req, origin, if query.is_empty() { path.clone() } else { "$path?$query" })
     let found = Backend.page(mut visit) catch { _ => return http.Response.status(500) }
     if visit.to is .Some(to) { return send(http.Response.status(302).with_header("location", to), visit) }
     let .Some(d) = found else { return send(missing(), visit) }
@@ -172,8 +171,60 @@ fn is_local(host: str) -> bool {
     name == "127.0.0.1" || name == "localhost"
 }
 
-/// `files` is the folder with the app's Wasm, its CSS and vein's own scripts.
-pub layer Site(files: str): http.App needs { Backend, std.sys.Fs } {
+/// How to reach the app. HTTPS is left to a proxy or the host in front of it, which has to pass on the `Host` header.
+pub struct Settings {
+    /// A port alone (`3000`) is for this machine only. `0.0.0.0:3000` lets in every machine that can reach this one.
+    pub listen: str
+    /// The folder with the app's Wasm, its CSS and vein's own scripts.
+    pub files: str
+    /// The addresses visitors use, such as `https://todo.example.com`. This machine's own work without being named;
+    /// a request for any other is refused.
+    pub sites: Vec<str> = []
+}
+
+/// What is wrong with a [[Settings]].
+pub struct BadSettings { pub why: str }
+
+/// The address and the port of [[Settings.listen]].
+fn listening(text: str) -> (u32, u16) fails { BadSettings } {
+    let bad = "can't listen on `$text`: give a port, or an IPv4 address and a port such as `0.0.0.0:3000`"
+    let (addr, port) = if cut(text, ":") is .Some(p) {
+        let ip = std.sys.Ipv4Addr.parse(p.0) catch { _ => fail BadSettings { why: bad } }
+        (ip.bits(), p.1.clone())
+    } else { (http.LOOPBACK, text.clone()) }
+    let n = std.num.parse_u64(port) catch { _ => fail BadSettings { why: bad } }
+    if n == 0 || n > 65535 { fail BadSettings { why: bad } }
+    (addr, n.to_u16())
+}
+
+/// `site` as a browser would write its origin: small letters, and no port when it is the usual one.
+fn origin_of(site: str) -> str fails { BadSettings } {
+    let bad = "`$site` is no address of a site: write it as `https://todo.example.com`"
+    let .Some((scheme, rest)) = cut(site.lower(), "://") else { fail BadSettings { why: bad } }
+    let usual = if scheme == "https" { ":443" } else if scheme == "http" { ":80" } else { fail BadSettings { why: bad } }
+    let host: str = if rest.ends_with(usual) { rest[0..rest.len() - usual.len()].clone() } else { rest.clone() }
+    if host.is_empty() { fail BadSettings { why: bad } }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        // Letters, digits, `-`, `.` and `:`.
+        if !((c >= 97 && c <= 122) || (c >= 45 && c <= 58 && c != 47)) { fail BadSettings { why: bad } }
+    }
+    "$scheme://$host"
+}
+
+/// The origin a request with this `Host` was sent to, or none when it is not one of `sites` nor this machine.
+/// Another site can point its own name here, and would then count as this one.
+fn reached(sites: Vec<str>, host: str) -> Option<str> {
+    if is_local(host) { return .Some("http://$host") }
+    for s in sites {
+        let scheme = if s.starts_with("https://") { "https" } else { "http" }
+        if (try origin_of("$scheme://$host")) is .Ok(o) { if o == s { return .Some(s.clone()) } }
+    }
+    .None
+}
+
+/// The website as Blood's server runs it. `sites` are origins, as [[origin_of]] writes them.
+layer Site(files: str, sites: Vec<str>): http.Exchange needs { Backend, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/_vein/data", 0)?
         b.add(.Post, "/_vein/act", 1)?
@@ -181,22 +232,30 @@ pub layer Site(files: str): http.App needs { Backend, std.sys.Fs } {
         b.add(.Post, "/_vein/call", 3)?
     }
 
-    fn handle(mut req: http.Request) -> http.Response {
-        // Another site can point its own name at this machine, and would then count as this one.
-        if !is_local(req.header("host") ?? "") { return http.Response.status(421) }
-        // Every other address is the app's to answer.
-        if req.route_id == http.NO_ROUTE && req.method() is .Get { return page(req) }
-        if http.unmatched_response(req) is .Some(answer) { return answer }
-        match req.route_id {
-            0 => data(req)
-            1 => act(req)
-            3 => call(req)
-            _ => http.serve_file(std.path.OsPath.from_str(files), req.param(0) ?? "", req)
-        }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        .Reply(answer(files, sites, req))
     }
 }
 
-/// Serves the app on this machine only, until it is stopped.
-pub fn serve(port: u16, files: str) needs { Backend, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict } {
-    provide { Site(files) } { http.serve(port)? }
+fn answer(files: str, sites: Vec<str>, req: http.Request) -> http.Response needs { Backend, std.sys.Fs } {
+    let .Some(origin) = reached(sites, req.header("host") ?? "") else { return http.Response.status(421) }
+    // Every other address is the app's to answer.
+    if req.route_id == http.NO_ROUTE && (req.method() is .Get || req.method() is .Head) { return page(req, origin) }
+    if http.unmatched_response(req) is .Some(answer) { return answer }
+    match req.route_id {
+        0 => data(req, origin)
+        1 => act(req, origin)
+        3 => call(req, origin)
+        _ => http.serve_file(std.path.OsPath.from_str(files), req.param(0) ?? "", req)
+    }
+}
+
+/// Serves the app until it is stopped.
+pub fn serve(settings: Settings) needs { Backend, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
+    let (addr, port) = listening(settings.listen)?
+    let sites: Vec<str> = []
+    for s in settings.sites { sites.push(origin_of(s)?) }
+    provide { Site(settings.files, sites), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        http.serve_exchange(port, http.ServeOptions { addr })?
+    }
 }

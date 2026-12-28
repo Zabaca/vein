@@ -12,6 +12,8 @@ pub struct SetCookie {
 pub struct Visit {
     /// The address being visited, without `?...`. For a message or a server function, the page it came from.
     pub path: str
+    /// Where the visitor reached the app, such as `https://todo.example.com`, to write whole addresses with.
+    pub origin: str = "http://localhost"
     pub query: Vec<(str, str)> = []
     pub headers: Vec<(str, str)> = []
     pub cookies: Vec<(str, str)> = []

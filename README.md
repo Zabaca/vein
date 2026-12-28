@@ -103,6 +103,19 @@ The server answers with a short mark of the state it ended up with. If the brows
 
 Ticking a todo in a list of 1,000 takes the server about 0.3 ms, and it sends 0.1 KB back.
 
+## Where it listens
+
+The app's `main` says how to reach it:
+
+```blood
+vein.server.serve(vein.server.Settings { listen: "0.0.0.0:3000", files: "files", sites: ["https://todo.example.com"] })
+```
+
+- `listen`: a port alone (`3000`) is for this machine only. An address and a port lets others in.
+- `sites`: the addresses visitors use. The server refuses a request for any other name, so another website can't pose as this one. On an `https` site, cookies are marked secure.
+
+Vein doesn't do HTTPS itself. Put a proxy or a host that does in front, and have it pass on the `Host` header.
+
 ## Run it
 
 You need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), [Bun](https://bun.sh), and a C compiler that can target WebAssembly. Apple's can't, so on a Mac unpack [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and set `WASI_SDK` to its folder.
@@ -139,7 +152,6 @@ It has been run only on an Apple silicon Mac.
 ## Limits
 
 - A list redraws only the rows that changed if it uses `page.each`. Any other part of the page is redrawn on every change.
-- The server listens on `127.0.0.1` only, and refuses requests addressed to any other name.
 - Everyone who opens the todo example shares one list.
 - After a save the server still reads the page's data to check that the browser has it right. If another device changed something, all of it is sent again, not only what differs.
 - Page layouts, loading and error screens, components with their own state and plain API routes don't exist yet.

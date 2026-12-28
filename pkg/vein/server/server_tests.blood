@@ -1,0 +1,36 @@
+namespace vein.server
+
+fn why(settings: Settings) -> str {
+    try {
+        let _ = listening(settings.listen)?
+        for s in settings.sites { let _ = origin_of(s)? }
+        "fine"
+    } catch { BadSettings { why } => why }
+}
+
+test "a port alone is for this machine, an address opens it to others" {
+    assert listening("3000")? == (http.LOOPBACK, 3000)
+    assert listening("0.0.0.0:80")? == (http.ANY_ADDR, 80)
+    for bad in ["", "0", "65536", "x", ":3000", "0.0.0.0", "0.0.0.0:", "localhost:3000", "1.2.3:4"] {
+        assert why(Settings { listen: bad.clone(), files: "" }).starts_with("can't listen on `$bad`")
+    }
+}
+
+test "a site is written as its origin" {
+    assert origin_of("https://Todo.Example.com:443")? == "https://todo.example.com"
+    assert origin_of("http://192.168.1.20:3000")? == "http://192.168.1.20:3000"
+    for bad in ["todo.example.com", "https://", "ftp://a.b", "https://a.b/", "https://a.b/x", "https://a b", "https://me@a.b"] {
+        assert why(Settings { listen: "1", files: "", sites: [bad.clone()] }).starts_with("`$bad` is no address of a site")
+    }
+}
+
+test "only this machine and the named sites are reached" {
+    let sites: Vec<str> = ["https://todo.example.com", "http://192.168.1.20:3000"]
+    assert reached(sites, "localhost:3000") == .Some("http://localhost:3000")
+    assert reached(sites, "TODO.example.com") == .Some("https://todo.example.com")
+    assert reached(sites, "todo.example.com:443") == .Some("https://todo.example.com")
+    assert reached(sites, "192.168.1.20:3000") == .Some("http://192.168.1.20:3000")
+    for other in ["", "example.com", "todo.example.com.evil.test", "todo.example.com:80", "192.168.1.20", "localhost.evil.test", "127.0.0.1.evil.test"] {
+        assert reached(sites, other) == .None
+    }
+}
