@@ -40,7 +40,7 @@ async function check(...args) {
   return await p.exited
 }
 let failed = 0
-const together = [['app.mjs', 'basic'], ['app.mjs', 'reorder'], ['app.mjs', 'edit'], ['server.mjs'], ['counter.mjs']]
+const together = [['app.mjs', 'basic'], ['app.mjs', 'reorder'], ['app.mjs', 'edit'], ['app.mjs', 'random'], ['server.mjs'], ['counter.mjs']]
 for (const code of await Promise.all(together.map(a => check(...a)))) if (code) failed++
 // Alone, so nothing else competes for the processor.
 for (const a of [['app.mjs', 'bench'], ['dev.mjs']]) if (await check(...a)) failed++

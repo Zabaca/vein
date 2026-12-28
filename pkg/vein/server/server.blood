@@ -12,7 +12,7 @@ pub struct Drawn {
 
 /// Draws an app's model as a page.
 pub fn drawn<S: vein.Program<M, R> + vein.Model, M, R>(m: S) -> Drawn {
-    Drawn { title: vein.Program.title(m), body: vein.Program.draw(m), kept: vein.Model.state(m) }
+    Drawn { title: vein.Program.title(m), body: vein.whole<S, M, R>(m), kept: vein.Model.state(m) }
 }
 
 /// Reads a message the browser sent, refusing any the app doesn't mark `save`.

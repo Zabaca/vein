@@ -2,6 +2,9 @@ namespace todo
 
 fn say(mut m: Model, move msg: Msg, value: str) { let _ = calls(mut m, move msg, value) }
 
+/// The whole page, as the server draws it.
+fn drawn(m: Model) -> str { html.Html.into_str(vein.whole<Model, Msg, Api.Reply>(m)) }
+
 /// Runs a message and returns the server functions it asked for.
 fn calls(mut m: Model, move msg: Msg, value: str) -> Vec<vein.Call> {
     let ev = vein.Event { value: value.clone() }
@@ -44,7 +47,7 @@ test "adding trims, clears the draft and ignores blanks" {
 test "a click handler carries its own row's id" {
     let m = Model {}
     say(mut m, Msg.Fill { n: 2 }, "")
-    let page = html.Html.into_str(vein.Program.draw(m))
+    let page = drawn(m)
     assert page.contains(std.json.encode(Msg.Toggle { id: 2 }).replace("\"", "&quot;"))
 }
 
@@ -52,7 +55,7 @@ test "a title can't inject markup" {
     let m = Model {}
     say(mut m, Msg.Draft, "<img src=x onerror=alert(1)>")
     say(mut m, Msg.Add, "<img src=x onerror=alert(1)>")
-    assert !html.Html.into_str(vein.Program.draw(m)).contains("<img")
+    assert !drawn(m).contains("<img")
 }
 
 test "a move shifts the rows between, both ways, and ignores rows that are gone" {
@@ -128,7 +131,7 @@ test "a refusal that comes after moving on shows by the row it was for" {
     answer(mut m, asked)?
     let .Some(e) = m.edit else { assert false; return }
     assert e.id == 1 && e.problem == ""
-    assert html.Html.into_str(vein.Program.draw(m)).contains("“taken” wasn")
+    assert drawn(m).contains("“taken” wasn")
 }
 
 fn refused(c: vein.Call) -> bool {
@@ -163,8 +166,8 @@ test "addresses lead to pages, and anything else to none" {
 
 test "a todo's page shows its note, line breaks and markup as typed" {
     let m = Model { page: Page.Todo { id: 1 }, items: [Item { id: 1, title: "a", note: "\n</textarea><b>x" }] }
-    let drawn = html.Html.into_str(vein.Program.draw(m))
-    assert drawn.contains(">\n\n&lt;/textarea&gt;&lt;b&gt;x</textarea>")
+    let text = drawn(m)
+    assert text.contains(">\n\n&lt;/textarea&gt;&lt;b&gt;x</textarea>")
 }
 
 test "a server function sets cookies and redirects on the visit, which the browser never sends" {

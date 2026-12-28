@@ -1,0 +1,114 @@
+/// Lists that redraw only the rows that changed.
+namespace vein
+
+/// One row of a list. It draws from its own fields and nothing else, so equal rows look the same: that is what
+/// lets [[Page.each]] leave a row alone. Its element needs a [[vein.key]].
+///
+///     @derive(Eq, Hash)
+///     struct Line { item: Item, open: bool }
+///     impl vein.Row for Line { fn draw(l: Line) -> html.Html { vein"""<li ${vein.key("${l.item.id}")}>..</li>""" } }
+pub trait Row {
+    fn draw(r: Self) -> html.Html
+}
+
+/// What `draw` draws into. In the browser it remembers the rows it drew last, and `each` answers for those that
+/// are unchanged with a note to the bridge. [[vein.whole]] draws everything.
+pub struct Page {
+    priv live: bool = false
+    priv lists: Vec<Drawn> = []
+    /// Whether a list changed since the last draw. The HTML alone can't tell: its notes are about the page before.
+    priv changed: bool = false
+}
+
+struct Drawn {
+    name: str
+    /// Holds the rows, a `Vec` of the list's own row type.
+    rows: u64
+    used: bool = true
+    /// Not on the page now, so there is nothing to keep.
+    gone: bool = false
+}
+
+// The notes, which `bridge.js` reads: `<!--vein:2-->` starts list 2, and `<!--vein=5,3-->` stands for three rows
+// of it, from the sixth as they were after the last draw.
+
+/// Draws `rows` in order. `name` tells this list from the page's others, and is used once in a draw.
+pub fn Page.each<K: Row + std.Eq + std.Hash + std.Storable>(mut page: Page, name: str, move rows: Vec<K>) -> html.Html {
+    let out = ""
+    if !page.live {
+        for r in rows { out.push(html.Html.as_str(Row.draw(r))) }
+        return html.Html.raw_trusted(move out)
+    }
+    let at = page.lists.len()
+    for i in 0..page.lists.len() { if page.lists[i].name == name { at = i } }
+    let old: Vec<K> = []
+    if at < page.lists.len() {
+        assert !page.lists[at].used
+        if std.hot.try_box_take<Vec<K>>(page.lists[at].rows) is .Some(was) {
+            if !page.lists[at].gone { old = move was }
+        } else { assert false }
+    }
+    out.push("<!--vein:$at-->")
+
+    let most = if old.len() < rows.len() { old.len() } else { rows.len() }
+    let head = 0u64
+    while head < most && old[head] == rows[head] { head += 1 }
+    let tail = 0u64
+    while tail < most - head && old[old.len() - 1 - tail] == rows[rows.len() - 1 - tail] { tail += 1 }
+    let stop = old.len() - tail
+    // Between them, a row may have come from anywhere.
+    let places = std.Map.new<u64, u64>()
+    if rows.len() - tail > head { for i in head..stop { places.insert(std.Hash.hash(old[i]), i) } }
+    let taken = std.Vec.filled(old.len(), false)
+
+    let first = 0u64
+    let count = head
+    for i in head..rows.len() {
+        let from = old.len()
+        if i >= rows.len() - tail {
+            from = old.len() - (rows.len() - i)
+        } else if places.lookup(std.Hash.hash(rows[i])) is .Some(p) {
+            if !taken[p] && old[p] == rows[i] { from = p }
+        }
+        if from < old.len() {
+            taken[from] = true
+            if count > 0 && from == first + count { count += 1; continue }
+        }
+        if count > 0 { out.push("<!--vein=$first,$count-->") }
+        first = from
+        count = if from < old.len() { 1 } else { 0 }
+        if count == 0 { out.push(html.Html.as_str(Row.draw(rows[i]))) }
+    }
+    if count > 0 { out.push("<!--vein=$first,$count-->") }
+    if head < rows.len() || head < old.len() { page.changed = true }
+
+    if at < page.lists.len() {
+        std.hot.box_put<Vec<K>>(page.lists[at].rows, move rows)
+        page.lists[at].used = true
+        page.lists[at].gone = false
+    } else {
+        page.lists.push(Drawn { name: name.clone(), rows: std.hot.box_new<Vec<K>>(move rows) })
+        page.changed = true
+    }
+    html.Html.raw_trusted(move out)
+}
+
+/// Gets ready for a draw; `whole` when the bridge has lost track and needs every row again.
+fn Page.begin(mut page: Page, whole: bool) {
+    page.changed = whole
+    for i in 0..page.lists.len() {
+        page.lists[i].used = false
+        if whole { page.lists[i].gone = true }
+    }
+}
+
+/// Whether any list changed, or left the page.
+fn Page.end(mut page: Page) -> bool {
+    for i in 0..page.lists.len() {
+        if !page.lists[i].used && !page.lists[i].gone {
+            page.lists[i].gone = true
+            page.changed = true
+        }
+    }
+    page.changed
+}

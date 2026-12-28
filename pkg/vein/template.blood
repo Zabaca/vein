@@ -34,6 +34,7 @@ pub fn Template.lit(mut b: Template, chunk: str) {
         b.inner.lit("\"")
         b.handler = false
     }
+    if !chunk.ends_with("=") { b.inner.lit(chunk); return }
     for i in 0..EVENTS.len() {
         let tail = " @${EVENTS[i]}="
         if chunk.ends_with(tail) {

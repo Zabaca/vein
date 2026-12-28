@@ -40,7 +40,7 @@ pub fn route(path: str) -> Option<Page> {
     .Some(Page.Todo { id })
 }
 
-@derive(std.Json)
+@derive(std.Json, Eq, Hash)
 pub struct Item {
     pub id: u64
     pub title: str
@@ -48,6 +48,7 @@ pub struct Item {
     pub note: str = ""
 }
 
+@derive(Eq, Hash)
 pub struct Edit {
     pub id: u64
     pub title: str
@@ -101,6 +102,20 @@ fn why(t: Item, refused: Option<Edit>) -> html.Html {
     """
 }
 
+/// A row of the list, with everything it shows: one that stays equal isn't drawn again.
+@derive(Eq, Hash)
+struct Line { item: Item, edit: Option<Edit>, refused: Option<Edit> }
+
+/// `edit` if it is about the item `id`.
+fn about(edit: Option<Edit>, id: u64) -> Option<Edit> {
+    if edit is .Some(e) { if e.id == id { return .Some(e.clone()) } }
+    .None
+}
+
+impl vein.Row for Line {
+    fn draw(l: Line) -> html.Html { row(l.item, l.edit, l.refused) }
+}
+
 fn row(t: Item, edit: Option<Edit>, refused: Option<Edit>) -> html.Html {
     vein"""
     <li ${vein.key("${t.id}")} class="${if t.done { "done" } else { "" }}">
@@ -129,12 +144,12 @@ fn one(t: Item, edit: Option<Edit>, refused: Option<Edit>, notice: str) -> html.
     """
 }
 
-fn list(m: Model) -> html.Html {
-    let rows: Vec<html.Html> = []
+fn list(m: Model, mut page: vein.Page) -> html.Html {
+    let rows: Vec<Line> = []
     let left = 0u64
     for t in m.items {
         if !t.done { left += 1 } else if m.hide { continue }
-        rows.push(row(t, m.edit, m.refused))
+        rows.push(Line { item: t.clone(), edit: about(m.edit, t.id), refused: about(m.refused, t.id) })
     }
     vein"""
     <h1>Todo, written in Blood</h1>
@@ -144,7 +159,7 @@ fn list(m: Model) -> html.Html {
       <input name="draft" placeholder="What needs doing?" autocomplete="off" value="${m.draft}" @input=${Msg.Draft}>
       <button>Add</button>
     </form>
-    <ul>$rows</ul>
+    <ul>${page.each("items", move rows)}</ul>
     <footer><span>$left left of ${m.items.len()}</span><button aria-pressed="${m.hide}" @click=${Msg.Hide}>${if m.hide { "Show done" } else { "Hide done" }}</button><button @click=${Msg.Reverse}>Reverse</button></footer>
     <p class="problem notice" role="alert">${m.notice}</p>
     </section>
@@ -197,9 +212,9 @@ impl vein.Program<Msg, Api.Reply> for Model {
         }
     }
 
-    fn draw(m: Model) -> html.Html {
+    fn draw(m: Model, mut page: vein.Page) -> html.Html {
         match m.page {
-            Page.List => list(m)
+            Page.List => list(m, mut page)
             Page.Todo { .. } => if m.items.is_empty() { html.Html.empty() } else { one(m.items[0], m.edit, m.refused, m.notice) }
         }
     }

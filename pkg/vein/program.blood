@@ -10,13 +10,20 @@ pub trait Program<M, R> {
     /// The model a page starts from. In the browser, the server's fields are filled in after it.
     fn start() -> Self
     fn title(m: Self) -> str
-    fn draw(m: Self) -> html.Html
+    /// The whole page, every time. `page.each` keeps a long list cheap; without one, `page` goes unused.
+    fn draw(m: Self, mut page: Page) -> html.Html
     /// Runs in the browser at once, and on the server too for a message marked `save`.
     fn on(mut m: Self, move msg: M, mut ev: Event)
     /// How a server function ended.
     fn reply(mut m: Self, move r: R)
     /// The server didn't take this message. The model is back to what the server last sent.
     fn failed(mut m: Self, msg: M, value: str)
+}
+
+/// All of the page, as the server draws it.
+pub fn whole<S: Program<M, R>, M, R>(m: S) -> html.Html {
+    let page = Page {}
+    Program.draw(m, mut page)
 }
 
 pub struct Msg.Attrs { pub save: bool = false }
@@ -75,17 +82,14 @@ priv const VISIT: u32 = 7
 priv const FAILED: u32 = 8
 priv const REPLY: u32 = 9
 
-// What the ones that may change the page answer.
-priv const SAME: u64 = 0
-priv const CHANGED: u64 = 1
+// What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
+priv const DONE: u64 = 0
 /// The bytes don't fit this app's types: the page and the server are different versions.
-priv const MISFIT: u64 = 2
+priv const MISFIT: u64 = 1
 
 pub fn run<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>(op: u32, handle: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 {
     if op == OPEN {
-        let first = Program.start<S>()
-        let html = html.Html.into_str(Program.draw(first))
-        return std.hot.box_new<App<S>>(App<S> { model: move first, html: move html })
+        return std.hot.box_new<App<S>>(App<S> { model: Program.start<S>(), page: Page { live: true } })
     }
     if op == SAVES {
         let m = read<M>(a) ?? return 0
@@ -99,7 +103,14 @@ pub fn run<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
 
 fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>(mut app: App<S>, op: u32, a: [u8], b: [u8], mut out: [u8]) -> u64 {
     match op {
-        HTML => return app.html.len()
+        // 0 when there is nothing to change, else one more than the length. Any `a` asks for every row again.
+        HTML => {
+            app.page.begin(!a.is_empty())
+            let next = html.Html.into_str(Program.draw(app.model, mut app.page))
+            if !app.page.end() && next == app.html { return 0 }
+            app.html = move next
+            return app.html.len() + 1
+        }
         CALLS => {
             if app.calls.is_empty() { return 0 }
             app.text = std.json.encode(app.calls)
@@ -140,10 +151,7 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
         }
         _ => return MISFIT
     }
-    let next = html.Html.into_str(Program.draw(app.model))
-    if next == app.html { return SAME }
-    app.html = move next
-    CHANGED
+    DONE
 }
 
 priv fn copy(s: str, mut out: [u8]) -> u64 {

@@ -15,8 +15,7 @@ const OPEN = 0,
   VISIT = 7,
   FAILED = 8,
   REPLY = 9
-const CHANGED = 1,
-  MISFIT = 2
+const MISFIT = 1
 
 // With `server: { kept, act, data, call }`, `root` already holds the page the server drew from `kept` (its saved
 // state, a list of texts): the app starts from the same state, finds nothing to change, and just begins to listen.
@@ -51,8 +50,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     return op === OPEN ? answer : Number(answer)
   }
   // Runs an op that answers with a text.
-  const text = op => {
-    const n = run(op)
+  const text = op => read(run(op))
+  const read = n => {
     if (!n) return ''
     const p = e.blood_alloc(n, 16) >>> 0
     if (!p) throw Error('out of memory')
@@ -64,16 +63,27 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   let app = 0n
   app = run(OPEN)
 
+  // What is on the page now, list by list: the rows a note from the app can stand for.
+  const rows = new Map()
   function render() {
-    tpl.innerHTML = text(HTML)
+    const n = run(HTML)
+    if (!n) return
     const focused = document.activeElement,
       row = root.contains(focused) && focused.closest('[data-v-key]')
     const up = []
     for (let n = focused; row && n !== row; n = n.parentElement) up.push(n.parentElement)
     fresh = null
+    lists = rows
+    lost = false
     rendering = true
     try {
+      tpl.innerHTML = read(n - 1)
       children(root, tpl.content)
+      // A row the app left out isn't where it was, as when the element around its list was replaced.
+      if (lost) {
+        tpl.innerHTML = read(run(HTML, 'whole') - 1)
+        children(root, tpl.content)
+      }
     } finally {
       rendering = false
     }
@@ -93,13 +103,15 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     if (focused !== document.activeElement && focused?.isConnected && root.contains(focused)) focused.focus({ preventScroll: true })
   }
   function send(msg, value = '', typing = false) {
-    if (run(SEND, msg, value) === CHANGED) render()
+    run(SEND, msg, value)
+    render()
     if (server && run(SAVES, msg)) keep(msg, value, typing)
     for (const c of JSON.parse(text(CALLS) || '[]')) waiting.push({ call: c })
     post()
   }
   function reply(c, answer) {
-    if (run(REPLY, JSON.stringify(c), answer ? JSON.stringify(answer) : '') === CHANGED) render()
+    run(REPLY, JSON.stringify(c), answer ? JSON.stringify(answer) : '')
+    render()
   }
   // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice.
   async function hit(url, body) {
@@ -121,15 +133,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     if (typing && last?.typing && last.msg === msg && !(posting && waiting.length === 1)) last.value = value
     else waiting.push({ msg, value, typing })
   }
-  // Fills in the server's fields. A state this app can't read comes from a newer server: load its page and app.
+  // Fills in the server's fields, for `render` to show. A state this app can't read comes from a newer server: load its page and app.
   function fill(op, { title, kept }) {
-    const answer = run(op, JSON.stringify(kept))
-    if (answer === MISFIT) {
+    if (run(op, JSON.stringify(kept)) === MISFIT) {
       location.reload()
       return false
     }
     document.title = title
-    return answer === CHANGED
+    return true
   }
 
   // The page changes at once; the server runs the same messages behind it, one at a time and in order. With all
@@ -165,9 +176,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     }
     posting = false
     if (failed.length) {
-      let changed = fill(RESTORE, latest)
-      for (const [msg, value] of failed) changed = run(FAILED, msg, value) === CHANGED || changed
-      if (changed) render()
+      if (fill(RESTORE, latest)) {
+        for (const [msg, value] of failed) run(FAILED, msg, value)
+        render()
+      }
     } else if (news && fill(RESTORE, latest)) render()
     for (const go of idle.splice(0)) go(!failed.length)
     if (to) visit(to)
@@ -358,28 +370,71 @@ const keyOf = n => (n.nodeType === 1 ? n.getAttribute('data-v-key') : null)
 // JSX's rule: whitespace that spans a line break is layout of the source, not content.
 const blank = n => n.nodeType === 3 && n.data.includes('\n') && !n.data.trim()
 
-// The last `autofocus` element added by the render under way.
-let fresh = null
+// Of the render under way: the last `autofocus` element added, the app's lists, and whether a row was missing.
+let fresh = null,
+  lists = null,
+  lost = false
+
+// The app's notes on its lists, as `page.blood` writes them: `vein:2` starts list 2, and `vein=5,3` stands for three
+// of its rows, from the sixth as they are on the page.
+const note = n => n.nodeType === 8 && /^vein[:=]/.test(n.data)
+const numbers = n => n.data.slice(5).split(',').map(Number)
 
 // moveBefore keeps focus and running animations; older browsers get insertBefore.
 const place = (from, n, at) => (from.moveBefore && n.parentNode === from ? from.moveBefore(n, at) : from.insertBefore(n, at))
 
-function children(from, to) {
-  let keyed = null
-  for (let n = from.firstChild; n; n = n.nextSibling) {
-    const k = keyOf(n)
-    if (k !== null) (keyed ??= new Map()).set(k, n)
+// Puts `n` at `at` and answers what comes after it.
+function settle(from, n, at) {
+  if (n !== at) {
+    // One node in the way: send it to the back, so a swap costs two moves and not a thousand.
+    if (at && at.nextSibling === n && keyOf(at) !== null) place(from, at, null)
+    else place(from, n, at)
   }
-  let at = from.firstChild
+  return n.nextSibling
+}
+
+function children(from, to) {
+  let at = from.firstChild,
+    keyed = null,
+    list, // the one being patched
+    was = null, // its rows as they were
+    now = null // and as they are
+  const take = k => {
+    if (!keyed) {
+      keyed = new Map()
+      for (let n = at; n; n = n.nextSibling) if (keyOf(n) !== null) keyed.set(keyOf(n), n)
+    }
+    const n = keyed.get(k) ?? null
+    keyed.delete(k)
+    return n
+  }
   for (let want = to.firstChild, next; want; want = next) {
     next = want.nextSibling
     if (blank(want)) continue
+    if (note(want)) {
+      const [first, count] = numbers(want)
+      if (count === undefined) {
+        list = first
+        was = lists.get(list) ?? []
+        lists.set(list, (now = []))
+      } else if (!now.length && count === was.length && was[0] === at && was[count - 1].parentNode === from) {
+        // All of it, where it was. New rows may follow.
+        at = was[count - 1].nextSibling
+        lists.set(list, (now = was))
+      } else {
+        if (first + count > was.length) lost = true
+        for (const n of was.slice(first, first + count)) {
+          if (n.parentNode !== from) lost = true
+          else at = settle(from, n, at)
+          now.push(n)
+        }
+      }
+      continue
+    }
     const k = keyOf(want)
     let have = null
-    if (k !== null) {
-      have = keyed?.get(k) ?? null
-      keyed?.delete(k)
-    } else {
+    if (k !== null) have = take(k)
+    else {
       have = at
       while (have && keyOf(have) !== null) have = have.nextSibling
     }
@@ -387,14 +442,11 @@ function children(from, to) {
       strip(want)
       if (want.nodeType === 1) fresh = (want.hasAttribute('autofocus') ? want : want.querySelector('[autofocus]')) ?? fresh
       from.insertBefore(want, at)
+      if (k !== null) now?.push(want)
       continue
     }
-    if (have !== at) {
-      // One node in the way: send it to the back, so a swap costs two moves and not a thousand.
-      if (at && at.nextSibling === have && keyOf(at) !== null) place(from, at, null)
-      else place(from, have, at)
-    }
-    at = have.nextSibling
+    at = settle(from, have, at)
+    if (k !== null) now?.push(have)
     node(have, want)
   }
   while (at) {
@@ -404,12 +456,22 @@ function children(from, to) {
   }
 }
 
+// Readies new elements: takes out layout and notes, and records the lists in them.
 function strip(n) {
   if (n.nodeName === 'TEXTAREA' || n.nodeName === 'PRE') return // here a line break is content
+  let now = null
   for (let c = n.firstChild, next; c; c = next) {
     next = c.nextSibling
-    if (blank(c)) c.remove()
-    else if (c.firstChild) strip(c)
+    if (note(c)) {
+      const [list, count] = numbers(c)
+      if (count === undefined) lists.set(list, (now = []))
+      else lost = true
+      c.remove()
+    } else if (blank(c)) c.remove()
+    else {
+      if (keyOf(c) !== null) now?.push(c)
+      if (c.firstChild) strip(c)
+    }
   }
 }
 

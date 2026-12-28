@@ -12,7 +12,7 @@ pub struct Model {
 impl vein.Program<Msg, vein.NoReply> for Model {
     fn start() -> Self { Model {} }
     fn title(m: Self) -> str { "Counter" }
-    fn draw(m: Self) -> html.Html {
+    fn draw(m: Self, mut page: vein.Page) -> html.Html {
         vein"""
         <h1>${"${m.count}"}</h1>
         <button @click=${Msg.Down}>Less</button> <button @click=${Msg.Up}>More</button>

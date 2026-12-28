@@ -25,7 +25,7 @@ pub struct Model {
 impl vein.Program<Msg, vein.NoReply> for Model {
     fn start() -> Self { Model {} }
     fn title(m: Self) -> str { "Counter" }
-    fn draw(m: Self) -> html.Html {
+    fn draw(m: Self, mut page: vein.Page) -> html.Html {
         vein"""
         <h1>${"${m.count}"}</h1>
         <button @click=${Msg.Down}>Less</button> <button @click=${Msg.Up}>More</button>
@@ -50,6 +50,34 @@ pub fn root() {}
 ```
 
 `draw` turns the state into HTML. `@click`, `@input` and the other events name a message, and `on` changes the state when one arrives. [`web/bridge.js`](web/bridge.js) patches the page to match, keeping focus, the caret and the elements that stayed.
+
+## Long lists
+
+Give each row a type that holds everything it shows, and hand the rows to `page.each`:
+
+```blood
+@derive(Eq, Hash)
+struct Line { item: Item, edit: Option<Edit> }
+
+impl vein.Row for Line {
+    fn draw(l: Line) -> html.Html { vein"""<li ${vein.key("${l.item.id}")}>${l.item.title}</li>""" }
+}
+```
+
+```blood
+<ul>${page.each("items", move rows)}</ul>
+```
+
+A row equal to one drawn last time isn't drawn, parsed or compared with the page again. A row can only draw from its own fields, so it can't go stale.
+
+The todo example with 1,000 rows, against the same app in React 19, in milliseconds (`bun run test` measures it):
+
+| | Vein | React |
+|---|---|---|
+| Type a letter in the add box | 0.1 | 0.1 |
+| Change every tenth row | 2.5 | 0.9 |
+| Reverse the list | 17 | 17 |
+| Replace every row | 27 | 22 |
 
 ## Server functions
 
@@ -102,7 +130,7 @@ It has been run only on an Apple silicon Mac.
 
 ## Limits
 
-- **It redraws every row on every change.** With 1,000 rows, typing one letter takes about 18 ms, against 0.2 ms for the same app in React. Filling the list takes about 29 ms, against 21 ms.
+- A list redraws only the rows that changed if it uses `page.each`. Any other part of the page is redrawn on every change.
 - The server listens on `127.0.0.1` only, and refuses requests addressed to any other name.
 - Everyone who opens the todo example shares one list, and most changes rewrite it whole.
 - Page layouts, loading and error screens, components with their own state and plain API routes don't exist yet.

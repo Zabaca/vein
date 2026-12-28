@@ -274,6 +274,73 @@ if (part === 'edit') {
   }
   ok('edit: dragging the row being edited saves and moves it', (await text())[2] === 'Dragged', await text())
 }
+if (part === 'random') {
+  // Whatever happens to a list, keeping rows must end on the page a full redraw gives, with the same elements.
+  await p.goto(u + 'blank.html')
+  const res = await p.evaluate(async () => {
+    const { mount } = await import('/bridge.js')
+    let seed = 7
+    const pick = n => (seed = (seed * 48271) % 2147483647) % n
+    const root = document.getElementById('v'),
+      app = await mount(root, '/todo.wasm', { call: async () => ({ ok: null }) })
+    const items = () => [...root.querySelectorAll('li')]
+    // The page as text, fields with what is in them. A new field takes the focus, so that is left out.
+    const page = () => {
+      const copy = root.cloneNode(true),
+        fields = root.querySelectorAll('input')
+      copy.querySelectorAll('input').forEach((n, i) => n.setAttribute('value', fields[i].value))
+      return copy.innerHTML
+    }
+    const wrong = [],
+      seen = new Set()
+    let steps = 0
+    for (let round = 0; round < 60; round++) {
+      app.send('Cancel')
+      app.send({ Fill: { n: pick(12) } })
+      for (let i = 0; i < 40; i++) {
+        const rows = items(),
+          any = () => (rows.length ? +rows[pick(rows.length)].dataset.vKey : 0)
+        const id = any(),
+          before = new Map(rows.map(r => [r.dataset.vKey, r]))
+        const all = [
+          ['Add', 'n' + i],
+          [{ Toggle: { id } }],
+          [{ Remove: { id } }],
+          ['Reverse'],
+          [{ Move: { id } }, String(any())],
+          [{ Edit: { id } }],
+          ['Retitle', 'e' + i],
+          ['Cancel'],
+          ['Bump'],
+          ['Draft', 'd' + i],
+          ['Hide'],
+        ]
+        const [msg, value] = all[pick(all.length)]
+        seen.add(JSON.stringify(msg).replace(/\d+/, ''))
+        app.send(msg, value)
+        steps++
+        const after = items(),
+          kept = page()
+        if (after.some(r => before.has(r.dataset.vKey) && before.get(r.dataset.vKey) !== r)) wrong.push(['element replaced', round, i, msg])
+        if (kept.includes('<!--')) wrong.push(['note left in the page', round, i, msg])
+      }
+      // Emptying the page below would leave a title being edited, which changes the state.
+      app.send('Cancel')
+      const kept = page()
+      // With its elements gone, the bridge has to ask for every row.
+      root.replaceChildren()
+      app.send('Draft', 'after' + round)
+      const whole = page()
+      const same = t => t.replace(/(name="draft"[^>]*value=")[^"]*/, '$1')
+      if (same(kept) !== same(whole)) {
+        const at = [...kept].findIndex((c, i) => c !== whole[i])
+        wrong.push(['differs from a full redraw', round, kept.slice(at - 80, at + 80), whole.slice(at - 80, at + 80)])
+      }
+    }
+    return { wrong: wrong.slice(0, 2), steps, messages: seen.size }
+  })
+  ok('random changes: same page as a full redraw, same elements', !res.wrong.length && res.steps === 2400 && res.messages === 11, res)
+}
 if (part === 'bench') {
   // timing
   await p.goto(u + 'blank.html')
