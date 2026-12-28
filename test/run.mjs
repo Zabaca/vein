@@ -1,0 +1,48 @@
+// Every browser check. Builds everything it tests first, so no check can run on an old build.
+import { cpSync, mkdirSync, rmSync } from 'fs'
+import { join } from 'path'
+import { native, root, wasm } from '../tools/blood.mjs'
+import { out } from './lib.mjs'
+
+rmSync(out, { recursive: true, force: true })
+const page = join(out, 'static'),
+  server = join(out, 'server'),
+  files = join(server, 'files')
+for (const d of [page, files]) mkdirSync(d, { recursive: true })
+const built = await Promise.all([
+  wasm('todo', 'test-out/static/todo.wasm').then(async r => (r.code ? r : wasm('counter', 'test-out/static/counter.wasm'))),
+  native('todoserver', 'test-out/server/todoserver'),
+])
+for (const { code, text } of built)
+  if (code) {
+    console.error(text)
+    process.exit(1)
+  }
+const bundle = await Bun.build({
+  entrypoints: [join(root, 'test/react.jsx')],
+  outdir: page,
+  minify: true,
+  define: { 'process.env.NODE_ENV': '"production"' },
+})
+if (!bundle.success) {
+  console.error(bundle.logs)
+  process.exit(1)
+}
+for (const f of ['index.html', 'app.css']) cpSync(join(root, 'examples/web', f), join(page, f))
+for (const f of ['start.js', 'app.css']) cpSync(join(root, 'examples/web', f), join(files, f))
+for (const d of [page, files]) cpSync(join(root, 'web/bridge.js'), join(d, 'bridge.js'))
+cpSync(join(page, 'todo.wasm'), join(files, 'todo.wasm'))
+
+async function check(...args) {
+  const p = Bun.spawn(['bun', ...args], { cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe' })
+  const text = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text())
+  console.log(`\n${args.join(' ')}\n${text.trim()}`)
+  return await p.exited
+}
+let failed = 0
+const together = [['app.mjs', 'basic'], ['app.mjs', 'reorder'], ['app.mjs', 'edit'], ['server.mjs'], ['counter.mjs']]
+for (const code of await Promise.all(together.map(a => check(...a)))) if (code) failed++
+// Alone, so nothing else competes for the processor.
+for (const a of [['app.mjs', 'bench'], ['dev.mjs']]) if (await check(...a)) failed++
+console.log(failed ? `\n${failed} checks failed` : '\nall checks passed')
+process.exit(failed ? 1 : 0)

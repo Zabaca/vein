@@ -1,0 +1,7 @@
+/// `vein`: a small web framework. Views are HTML templates; a JavaScript bridge patches the page.
+Package {
+    name: "vein"
+    src: "."
+    caps: []
+    deps: [Dep { name: "html", source: .Blood }]
+}

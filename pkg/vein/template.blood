@@ -1,0 +1,63 @@
+/// `vein"..."`: `html"..."` plus real handler names. `<button @click=${Msg.Add}>` sends `Msg.Add`.
+namespace vein
+
+/// Anything a template hole accepts. An app's message type opts in with `vein.write_msg`.
+pub trait Hole {
+    fn write(v: Self, mut b: Template) -> ()
+}
+
+impl Hole for str { fn write(v: str, mut b: Template) { b.inner.val(v) } }
+impl Hole for u64 { fn write(v: u64, mut b: Template) { b.inner.val(v) } }
+impl Hole for bool { fn write(v: bool, mut b: Template) { b.inner.val(v) } }
+impl Hole for html.Html { fn write(v: html.Html, mut b: Template) { b.inner.val(v) } }
+impl Hole for html.Attr { fn write(v: html.Attr, mut b: Template) { b.inner.val(v) } }
+impl Hole for Option<html.Attr> { fn write(v: Option<html.Attr>, mut b: Template) { b.inner.val(v) } }
+impl Hole for Vec<html.Html> { fn write(v: Vec<html.Html>, mut b: Template) { b.inner.val(v) } }
+
+pub struct Template {
+    priv inner: html.Interpolator
+    /// Inside `@click=`: the next hole must be a message, and the quote opened here needs closing.
+    priv handler: bool = false
+}
+
+@interpolator
+pub fn begin(holes: u64, static_bytes: u64) -> Template {
+    Template { inner: html.begin(holes, static_bytes) }
+}
+
+priv const EVENTS: [str; 9] = [
+    "click", "input", "change", "submit", "blur", "reorder", "keydown", "keydown.enter", "keydown.escape",
+]
+
+pub fn Template.lit(mut b: Template, chunk: str) {
+    if b.handler {
+        b.inner.lit("\"")
+        b.handler = false
+    }
+    for i in 0..EVENTS.len() {
+        let tail = " @${EVENTS[i]}="
+        if chunk.ends_with(tail) {
+            let head: str = chunk[0..chunk.len() - tail.len()]
+            b.inner.lit(head)
+            b.inner.lit(" data-v-${EVENTS[i]}=\"")
+            b.handler = true
+            return
+        }
+    }
+    b.inner.lit(chunk)
+}
+
+pub fn Template.val<T: Hole>(mut b: Template, v: T) { Hole.write(v, mut b) }
+
+pub fn Template.finish(move b: Template) -> html.Html {
+    let t = move b
+    if t.handler { t.inner.lit("\"") }
+    html.Interpolator.finish(move t.inner)
+}
+
+/// Writes a message into an `@event=` hole. Anywhere else, a misspelled event included, it traps: the
+/// alternative is a button that silently does nothing.
+pub fn write_msg<M: std.Json>(msg: M, mut b: Template) {
+    assert b.handler
+    b.inner.text(std.json.encode(msg))
+}

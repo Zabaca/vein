@@ -1,0 +1,22 @@
+/// What only the server can do. The browser asks with `Api.Ask`, and `reply` in `todo.blood` takes the answer.
+namespace todo
+
+/// Another todo has this title.
+@derive(std.Json)
+pub struct TitleTaken { pub done: bool }
+
+/// The todo no longer exists.
+@derive(std.Json)
+pub struct Gone {}
+
+@derive(vein.Remote)
+pub service Api {
+    /// Renames a todo, unless another has that title. Answers the title as saved.
+    fn rename(id: u64, title: str) -> str fails { TitleTaken, Gone, vein.Failed }
+
+    /// Remembers in this browser whether finished todos are left out of the list.
+    fn hide_done(mut visit: vein.Visit, on: bool)
+
+    /// Deletes a todo from its own page, then goes to the list.
+    fn discard(mut visit: vein.Visit, id: u64) fails { vein.Failed }
+}

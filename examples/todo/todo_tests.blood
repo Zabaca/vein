@@ -1,0 +1,219 @@
+namespace todo
+
+fn say(mut m: Model, move msg: Msg, value: str) { let _ = calls(mut m, move msg, value) }
+
+/// Runs a message and returns the server functions it asked for.
+fn calls(mut m: Model, move msg: Msg, value: str) -> Vec<vein.Call> {
+    let ev = vein.Event { value: value.clone() }
+    vein.Program.on(mut m, move msg, mut ev)
+    ev.calls.clone()
+}
+
+/// A stand-in for the server: "taken" is taken, 9 is gone, and "down" finds the database down.
+layer Fake: Api {
+    fn rename(id: u64, title: str) -> str fails { TitleTaken, Gone, vein.Failed } {
+        if title == "taken" { fail TitleTaken { done: true } }
+        if title == "down" { fail vein.Failed {} }
+        if id == 9 { fail Gone {} }
+        title.trim()
+    }
+    fn hide_done(mut visit: vein.Visit, on: bool) { visit.set_cookie("hide_done", "$on", .None) }
+    fn discard(mut visit: vein.Visit, id: u64) fails { vein.Failed } { visit.redirect("/") }
+}
+
+/// Calls the stand-in the way the browser does, everything passing through JSON.
+fn answer(mut m: Model, asked: Vec<vein.Call>) fails { vein.Mismatch, std.json.Bad } {
+    for c in asked {
+        let sent = std.json.decode<vein.Call>(std.json.encode(c))?
+        let visit = vein.Visit { path: "/" }
+        let a = provide { Fake } { Api.Wire.serve(sent, mut visit)? }
+        vein.Program.reply(mut m, Api.Wire.reply(c, std.json.decode<vein.Answer>(std.json.encode(a))?)?)
+    }
+}
+
+test "adding trims, clears the draft and ignores blanks" {
+    let m = Model {}
+    say(mut m, Msg.Draft, "  milk ")
+    say(mut m, Msg.Add, "  milk ")
+    say(mut m, Msg.Add, " ")
+    assert m.items.len() == 1
+    assert m.items[0].title == "milk"
+    assert m.draft == ""
+}
+
+test "a click handler carries its own row's id" {
+    let m = Model {}
+    say(mut m, Msg.Fill { n: 2 }, "")
+    let page = html.Html.into_str(vein.Program.draw(m))
+    assert page.contains(std.json.encode(Msg.Toggle { id: 2 }).replace("\"", "&quot;"))
+}
+
+test "a title can't inject markup" {
+    let m = Model {}
+    say(mut m, Msg.Draft, "<img src=x onerror=alert(1)>")
+    say(mut m, Msg.Add, "<img src=x onerror=alert(1)>")
+    assert !html.Html.into_str(vein.Program.draw(m)).contains("<img")
+}
+
+test "a move shifts the rows between, both ways, and ignores rows that are gone" {
+    let m = Model {}
+    say(mut m, Msg.Fill { n: 4 }, "")
+    say(mut m, Msg.Move { id: 1 }, "3")
+    assert ids(m) == "2 3 1 4"
+    say(mut m, Msg.Move { id: 4 }, "2")
+    assert ids(m) == "4 2 3 1"
+    say(mut m, Msg.Move { id: 4 }, "99")
+    say(mut m, Msg.Move { id: 99 }, "2")
+    say(mut m, Msg.Move { id: 4 }, "junk")
+    say(mut m, Msg.Move { id: 2 }, "2")
+    assert ids(m) == "4 2 3 1"
+}
+
+fn ids(m: Model) -> str {
+    let parts: Vec<str> = m.items.map { t => "${t.id}" }
+    std.text.join(parts, " ")
+}
+
+/// Opens row 2, types `title` and presses Enter, without the server's answer yet.
+fn retitle(mut m: Model, title: str) -> Vec<vein.Call> {
+    say(mut m, Msg.Edit { id: 2 }, "")
+    say(mut m, Msg.Retitle, title)
+    calls(mut m, Msg.Save { id: 2 }, title)
+}
+
+test "a new title is sent to the server, once, and shows when it answers" {
+    let m = Model {}
+    say(mut m, Msg.Fill { n: 2 }, "")
+    let asked = retitle(mut m, " new ")
+    assert asked.len() == 1
+    assert m.items[1].title == "Row 1"
+    assert calls(mut m, Msg.Leave { id: 2 }, " new ").is_empty()
+    answer(mut m, asked)?
+    assert m.items[1].title == "new" && m.items[0].title == "Row 0"
+    assert m.edit is .None
+}
+
+test "cancel, a blank and an unchanged title never reach the server" {
+    let m = Model {}
+    say(mut m, Msg.Fill { n: 2 }, "")
+    say(mut m, Msg.Edit { id: 2 }, "")
+    say(mut m, Msg.Retitle, "nope")
+    say(mut m, Msg.Cancel, "")
+    assert calls(mut m, Msg.Leave { id: 2 }, "nope").is_empty()
+    assert retitle(mut m, "  ").is_empty()
+    assert retitle(mut m, "Row 1").is_empty()
+    assert m.edit is .None
+    assert m.items[1].title == "Row 1"
+}
+
+test "each refusal arrives as its own type and keeps what was typed" {
+    let m = Model {}
+    say(mut m, Msg.Fill { n: 2 }, "")
+    answer(mut m, retitle(mut m, "taken"))?
+    let .Some(e) = m.edit else { assert false; return }
+    assert e.title == "taken" && e.problem.contains("already finished") && !e.saving
+    assert m.items[1].title == "Row 1"
+    answer(mut m, retitle(mut m, "down"))?
+    let .Some(f) = m.edit else { assert false; return }
+    assert f.problem.contains("Couldn't reach")
+    say(mut m, Msg.Leave { id: 2 }, "down")
+    assert m.edit is .None
+}
+
+test "a refusal that comes after moving on shows by the row it was for" {
+    let m = Model {}
+    say(mut m, Msg.Fill { n: 2 }, "")
+    let asked = retitle(mut m, "taken")
+    say(mut m, Msg.Edit { id: 1 }, "")
+    answer(mut m, asked)?
+    let .Some(e) = m.edit else { assert false; return }
+    assert e.id == 1 && e.problem == ""
+    assert html.Html.into_str(vein.Program.draw(m)).contains("“taken” wasn")
+}
+
+fn refused(c: vein.Call) -> bool {
+    let visit = vein.Visit { path: "/" }
+    provide { Fake } { let _ = Api.Wire.serve(c, mut visit) catch { _ => return true } }
+    false
+}
+
+test "a call or answer from another version is refused, not guessed at" {
+    assert refused(vein.Call { op: "drop_everything" })
+    assert refused(vein.Call { op: "rename", args: ["2"] })
+    assert refused(vein.Call { op: "rename", args: ["\"2\"", "\"a\""] })
+    let c = vein.Call { op: "rename", args: ["2", "\"a\""] }
+    assert !refused(c)
+    assert Api.Wire.reply(c, vein.Answer { kind: "NewError", body: "{}" })? is .RenameFailed { .. }
+}
+
+test "a row removed while being edited doesn't come back" {
+    let m = Model {}
+    say(mut m, Msg.Fill { n: 2 }, "")
+    say(mut m, Msg.Edit { id: 2 }, "")
+    say(mut m, Msg.Remove { id: 2 }, "")
+    say(mut m, Msg.Save { id: 2 }, "back")
+    assert ids(m) == "1"
+}
+
+test "addresses lead to pages, and anything else to none" {
+    assert route("/") == .Some(Page.List)
+    assert route("/todo/12") == .Some(Page.Todo { id: 12 })
+    for bad in ["/todo/", "/todo/x", "/todo/-1", "/todo/1/2", "/other", ""] { assert route(bad) == .None }
+}
+
+test "a todo's page shows its note, line breaks and markup as typed" {
+    let m = Model { page: Page.Todo { id: 1 }, items: [Item { id: 1, title: "a", note: "\n</textarea><b>x" }] }
+    let drawn = html.Html.into_str(vein.Program.draw(m))
+    assert drawn.contains(">\n\n&lt;/textarea&gt;&lt;b&gt;x</textarea>")
+}
+
+test "a server function sets cookies and redirects on the visit, which the browser never sends" {
+    let m = Model {}
+    let hide = calls(mut m, Msg.Hide, "")
+    assert m.hide && hide.len() == 1 && hide[0].args.len() == 1
+    let visit = vein.Visit { path: "/" }
+    provide { Fake } {
+        assert Api.Wire.serve(hide[0], mut visit)?.kind == "ok"
+        assert visit.cookie("hide_done") == .Some("true") && visit.set.len() == 1
+        assert Api.Wire.serve(calls(mut m, Msg.Discard { id: 1 }, "")[0], mut visit)?.kind == "ok"
+    }
+    assert visit.to == .Some("/")
+    vein.Program.reply(mut m, Api.Wire.reply(hide[0], vein.Answer.failed())?)
+    assert !m.hide && !m.notice.is_empty()
+}
+
+test "a redirect can't leave the site" {
+    for bad in ["https://evil.example", "//evil.example", "/\\evil.example", "javascript:alert(1)", "/a\r\nset-cookie: x=1", ""] {
+        let v = vein.Visit { path: "/" }
+        v.redirect(bad)
+        assert v.to == .Some("/")
+    }
+    let v = vein.Visit { path: "/" }
+    v.redirect("/todo/3?from=mail")
+    assert v.to == .Some("/todo/3?from=mail")
+}
+
+test "a change the server didn't take gives back what was typed" {
+    let m = Model {}
+    vein.Program.failed(mut m, Msg.Add, "milk")
+    assert m.draft == "milk" && !m.notice.is_empty()
+    say(mut m, Msg.Add, "milk")
+    assert m.notice.is_empty() && m.draft.is_empty()
+}
+
+test "the server fills its own fields, and a page of another version changes nothing" {
+    let m = Model { hide: true, items: [Item { id: 7, title: "a \"b\"" }] }
+    let there = Model { draft: "mine" }
+    vein.Model.restore(mut there, vein.Model.state(m))?
+    assert there.hide && ids(there) == "7" && there.items[0].title == "a \"b\"" && there.draft == "mine"
+    let old = vein.Model.state(Model {})
+    old[0] = "page items"
+    let refused = false
+    vein.Model.restore(mut there, old) catch { _ => { refused = true } }
+    assert refused && ids(there) == "7"
+}
+
+test "only marked messages run on the server" {
+    assert vein.Msg.saves(Msg.Add) && vein.Msg.saves(Msg.Note { id: 1 })
+    assert !vein.Msg.saves(Msg.Draft) && !vein.Msg.saves(Msg.Fill { n: 3 })
+}

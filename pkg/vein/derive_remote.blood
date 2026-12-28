@@ -1,0 +1,291 @@
+/// Writes what `@derive(vein.Remote)` adds to a service: see `remote.blood` for the result.
+namespace vein
+
+priv struct Uses {
+    event: std.meta.Def, call: std.meta.Def, answer: std.meta.Def, failed: std.meta.Def, visit: std.meta.Def, reply: std.meta.Def
+    new_call: std.meta.Def, with: std.meta.Def, ask: std.meta.Def, arg: std.meta.Def
+    answer_of: std.meta.Def, done: std.meta.Def, take: std.meta.Def, no_answer: std.meta.Def
+}
+
+priv fn load_uses(s: std.meta.Schema) -> Uses fails { std.meta.Refused } {
+    Uses {
+        event: std.meta.declared_use(s, "vein.Event")?
+        call: std.meta.declared_use(s, "vein.Call")?
+        answer: std.meta.declared_use(s, "vein.Answer")?
+        failed: std.meta.declared_use(s, "vein.Failed")?
+        visit: std.meta.declared_use(s, "vein.Visit")?
+        reply: std.meta.declared_use(s, "vein.Reply")?
+        new_call: std.meta.declared_use(s, "vein.wire.call")?
+        with: std.meta.declared_use(s, "vein.wire.with")?
+        ask: std.meta.declared_use(s, "vein.wire.ask")?
+        arg: std.meta.declared_use(s, "vein.wire.arg")?
+        answer_of: std.meta.declared_use(s, "vein.wire.answer")?
+        done: std.meta.declared_use(s, "vein.wire.done")?
+        take: std.meta.declared_use(s, "vein.wire.take")?
+        no_answer: std.meta.declared_use(s, "vein.wire.no_answer")?
+    }
+}
+
+priv fn refuse(op: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: op.clone(), reason: "vein.Remote: ${reason}" } }
+
+/// `clear_done` as `ClearDone`.
+priv fn pascal(name: str) -> str {
+    let out = ""
+    for part in std.text.split(name, "_") {
+        if part.is_empty() { continue }
+        let first: str = part[0..1].clone()
+        out.push(std.text.ascii_upper_str(first))
+        out.push(part[1..part.len()])
+    }
+    out
+}
+
+priv fn moved(value: std.meta.Expr) -> std.meta.CallArg { std.meta.CallArg { convention: .Move, value } }
+priv fn call(mut b: std.meta.Builder, callee: std.meta.Def, move type_args: Vec<std.meta.Ty>, move args: Vec<std.meta.CallArg>) -> std.meta.Expr {
+    std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee, type_args, has_member: false, member: "", args })
+}
+priv fn try_(mut b: std.meta.Builder, value: std.meta.Expr) -> std.meta.Expr { std.meta.push_expr(mut b, std.meta.ExprNode.Propagate { value }) }
+priv fn param_sig(name: str, ty: std.meta.Ty, convention: std.meta.Convention) -> std.meta.ParamSig {
+    std.meta.ParamSig { name: name.clone(), ty, convention, attrs: [], refined: .None }
+}
+priv fn field(name: str, ty: std.meta.Ty) -> std.meta.Field {
+    std.meta.Field { name: name.clone(), ty, born: name.clone(), attrs: [], refined: .None }
+}
+priv fn is_unit(s: std.meta.Schema, ty: std.meta.Ty) -> bool { std.meta.ty_node(s, ty) is .Unit }
+
+/// Wraps `body` in one `let arg_i = wire.arg<T>(call, i)?` per parameter.
+priv fn with_args(mut b: std.meta.Builder, u: Uses, sig: std.meta.FnSig, body: std.meta.Expr) -> std.meta.Expr {
+    let out = body
+    for back in 0..sig.params.len() {
+        let i = sig.params.len() - 1 - back
+        let ty = sig.params[i].ty
+        let c = std.meta.param(mut b, 0u32)
+        let at = std.meta.u64_lit(mut b, i)
+        let read = call(mut b, u.arg, [ty], [std.meta.read_arg(c), std.meta.read_arg(at)])
+        let value = try_(mut b, read)
+        out = std.meta.push_expr(mut b, std.meta.ExprNode.Let { ty, value, name: std.meta.numbered("arg_", i), body: out })
+    }
+    out
+}
+
+/// The service function's own errors, by name. `vein.Failed` isn't one of them: every call can end in it.
+priv fn errors(s: std.meta.Schema, u: Uses, sig: std.meta.FnSig) -> Vec<std.meta.Def> {
+    let out: Vec<std.meta.Def> = []
+    for d in sig.fails { if d.id != u.failed.id { out.push(d) } }
+    out
+}
+
+priv fn is_visit(s: std.meta.Schema, u: Uses, p: std.meta.ParamSig) -> bool {
+    match std.meta.ty_node(s, p.ty) {
+        .Named { def, .. } => def.id == u.visit.id
+        _ => false
+    }
+}
+
+/// `sig` as the browser knows it: without the visit.
+priv fn sent(s: std.meta.Schema, u: Uses, sig: std.meta.FnSig) -> std.meta.FnSig {
+    let out = sig.clone()
+    out.params.clear()
+    for p in sig.params { if !is_visit(s, u, p) { out.params.push(p.clone()) } }
+    out
+}
+
+priv fn check(s: std.meta.Schema, u: Uses, sig: std.meta.FnSig) fails { std.meta.Refused } {
+    for p in sig.params {
+        if is_visit(s, u, p) { continue }
+        if std.meta.is_inout(p.convention) { fail refuse(sig.name, "`${p.name}` can't be `mut`, since it is sent to another machine") }
+        if p.name == "value" || p.name == "error" || p.name == "ev" { fail refuse(sig.name, "a parameter can't be called `${p.name}`, which the reply uses") }
+    }
+    for d in sig.fails {
+        if !(std.meta.def_info(s, d).shape is .Struct { .. }) { fail refuse(sig.name, "its errors must be structs, so each has a name in the reply") }
+    }
+}
+
+/// What the server does with a call to `sig`.
+priv fn serve_arm(s: std.meta.Schema, mut b: std.meta.Builder, u: Uses, sig: std.meta.FnSig) -> std.meta.Expr {
+    let args: Vec<std.meta.CallArg> = []
+    let given = sent(s, u, sig)
+    let i = 0u64
+    for p in sig.params {
+        if is_visit(s, u, p) {
+            let visit = std.meta.param(mut b, 1u32)
+            args.push(if std.meta.is_inout(p.convention) { std.meta.inout_arg(visit) } else { std.meta.read_arg(visit) })
+            continue
+        }
+        let local = std.meta.local(mut b, std.meta.numbered("arg_", i))
+        args.push(if std.meta.is_read(p.convention) { std.meta.read_arg(local) } else { moved(local) })
+        i += 1
+    }
+    let run = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: s.target, type_args: [], has_member: true, member: sig.name.clone(), args })
+    let result = if sig.fails.is_empty() { run } else { try_(mut b, run) }
+    let ok = std.meta.str_lit(mut b, "ok")
+    let body = if is_unit(s, sig.return_type) {
+        let done = call(mut b, u.done, [], [std.meta.read_arg(ok)])
+        std.meta.push_expr(mut b, std.meta.ExprNode.Block { stmts: [result], has_tail: true, tail: done })
+    } else {
+        call(mut b, u.answer_of, [sig.return_type], [std.meta.read_arg(ok), std.meta.read_arg(result)])
+    }
+    if sig.fails.is_empty() { return with_args(mut b, u, given, body) }
+
+    let arms: Vec<std.meta.MatchArm> = []
+    for d in sig.fails {
+        let info = std.meta.def_info(s, d)
+        let kind = std.meta.str_lit(mut b, info.name)
+        let binds: Vec<std.meta.PatField> = []
+        let inits: Vec<std.meta.FieldInit> = []
+        if info.shape is .Struct { fields, .. } {
+            for i in 0..fields.len() {
+                let name = std.meta.numbered("err_", i)
+                let pat = std.meta.bind_pat(mut b, name)
+                binds.push(std.meta.PatField { name: fields[i].name.clone(), pat })
+                inits.push(std.meta.FieldInit { name: fields[i].name.clone(), value: std.meta.local(mut b, name) })
+            }
+        }
+        let pat = std.meta.push_pat(mut b, std.meta.PatNode.Struct { ty: d, fields: binds })
+        let answer = if d.id == u.failed.id {
+            call(mut b, u.done, [], [std.meta.read_arg(kind)])
+        } else {
+            let value = std.meta.push_expr(mut b, std.meta.ExprNode.StructInit { ty: d, type_args: [], fields: inits })
+            let ty = std.meta.named_ty(mut b, d)
+            call(mut b, u.answer_of, [ty], [std.meta.read_arg(kind), std.meta.read_arg(value)])
+        }
+        arms.push(std.meta.arm(mut b, pat, answer))
+    }
+    let caught = std.meta.push_expr(mut b, std.meta.ExprNode.Try { body, arms, pass_on: false })
+    with_args(mut b, u, given, caught)
+}
+
+/// `Reply.<variant> { ..arguments, extra }`.
+priv fn reply_of(mut b: std.meta.Builder, sig: std.meta.FnSig, variant: str, extra: Option<(str, std.meta.Expr)>) -> std.meta.Expr {
+    let fields: Vec<std.meta.FieldInit> = []
+    for i in 0..sig.params.len() {
+        fields.push(std.meta.FieldInit { name: sig.params[i].name.clone(), value: std.meta.local(mut b, std.meta.numbered("arg_", i)) })
+    }
+    if extra is .Some(e) { fields.push(std.meta.FieldInit { name: e.0.clone(), value: e.1 }) }
+    std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: std.meta.emitted_def(0), type_args: [], variant: variant.clone(), fields })
+}
+
+priv fn taken(mut b: std.meta.Builder, u: Uses, ty: std.meta.Ty) -> std.meta.Expr {
+    let a = std.meta.param(mut b, 1u32)
+    let read = call(mut b, u.take, [ty], [std.meta.read_arg(a)])
+    try_(mut b, read)
+}
+
+/// How the browser reads the answer to a call to `sig`.
+priv fn reply_arm(s: std.meta.Schema, mut b: std.meta.Builder, u: Uses, sig: std.meta.FnSig) -> std.meta.Expr {
+    let name = pascal(sig.name)
+    let arms: Vec<std.meta.MatchArm> = []
+    let ok = if is_unit(s, sig.return_type) { reply_of(mut b, sig, name, .None) } else {
+        let value = taken(mut b, u, sig.return_type)
+        reply_of(mut b, sig, name, .Some(("value", value)))
+    }
+    let ok_pat = std.meta.str_pat(mut b, "ok")
+    arms.push(std.meta.arm(mut b, ok_pat, ok))
+    for d in errors(s, u, sig) {
+        let kind = std.meta.def_info(s, d).name
+        let ty = std.meta.named_ty(mut b, d)
+        let error = taken(mut b, u, ty)
+        let made = reply_of(mut b, sig, "$name$kind", .Some(("error", error)))
+        let pat = std.meta.str_pat(mut b, kind)
+        arms.push(std.meta.arm(mut b, pat, made))
+    }
+    let failed = reply_of(mut b, sig, "${name}Failed", .None)
+    let any = std.meta.wild_pat(mut b)
+    arms.push(std.meta.arm(mut b, any, failed))
+    let a = std.meta.param(mut b, 1u32)
+    let kind = std.meta.field_expr(mut b, a, "kind")
+    let which = std.meta.push_expr(mut b, std.meta.ExprNode.Match { scrutinee: kind, arms })
+    with_args(mut b, u, sig, which)
+}
+
+/// The last arm of both: a name this side doesn't have.
+priv fn unknown(mut b: std.meta.Builder, u: Uses, ty: std.meta.Ty) -> std.meta.MatchArm {
+    let none = call(mut b, u.no_answer, [ty], [])
+    let gone = try_(mut b, none)
+    let any = std.meta.wild_pat(mut b)
+    std.meta.arm(mut b, any, gone)
+}
+
+priv fn build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let u = load_uses(s)?
+    let info = std.meta.def_info(s, s.target)
+    let .Service { ops, .. } = info.shape else { fail refuse("", "goes on a service") }
+    let b = std.meta.builder(s)
+    let reply_ty = std.meta.push_ty(mut b, std.meta.TyNode.Emitted { item: 0 })
+    let target_ty = std.meta.named_ty(mut b, s.target)
+    let event_ty = std.meta.named_ty(mut b, u.event)
+    let call_ty = std.meta.named_ty(mut b, u.call)
+    let answer_ty = std.meta.named_ty(mut b, u.answer)
+    let visit_ty = std.meta.named_ty(mut b, u.visit)
+
+    let variants: Vec<std.meta.Variant> = []
+    let serve: Vec<std.meta.MatchArm> = []
+    let reply: Vec<std.meta.MatchArm> = []
+    let asks: Vec<std.meta.Item> = []
+    for op in ops {
+        let full = op.sig.clone()
+        check(s, u, full)?
+        let sig = sent(s, u, full)
+        let name = pascal(sig.name)
+        let given = sig.params.map { p => field(p.name, p.ty) }
+        let ok = given.clone()
+        if !is_unit(s, sig.return_type) { ok.push(field("value", sig.return_type)) }
+        variants.push(std.meta.Variant { name: name.clone(), fields: ok, attrs: [] })
+        for d in errors(s, u, sig) {
+            let bad = given.clone()
+            bad.push(field("error", std.meta.named_ty(mut b, d)))
+            variants.push(std.meta.Variant { name: "$name${std.meta.def_info(s, d).name}", fields: bad, attrs: [] })
+        }
+        variants.push(std.meta.Variant { name: "${name}Failed", fields: given, attrs: [] })
+
+        let serves = serve_arm(s, mut b, u, full)
+        let serve_pat = std.meta.str_pat(mut b, sig.name)
+        serve.push(std.meta.arm(mut b, serve_pat, serves))
+        let replies = reply_arm(s, mut b, u, sig)
+        let reply_pat = std.meta.str_pat(mut b, sig.name)
+        reply.push(std.meta.arm(mut b, reply_pat, replies))
+
+        let params: Vec<std.meta.ParamSig> = [param_sig("ev", event_ty, .Inout)]
+        let op_name = std.meta.str_lit(mut b, sig.name)
+        let made = call(mut b, u.new_call, [], [std.meta.read_arg(op_name)])
+        for i in 0..sig.params.len() {
+            let p = sig.params[i].clone()
+            params.push(param_sig(p.name, p.ty, .Read))
+            let v = std.meta.param(mut b, (i + 1).to_u32())
+            made = call(mut b, u.with, [p.ty], [moved(made), std.meta.read_arg(v)])
+        }
+        let ev = std.meta.param(mut b, 0u32)
+        let body = call(mut b, u.ask, [], [std.meta.inout_arg(ev), moved(made)])
+        let unit_ty = std.meta.push_ty(mut b, std.meta.TyNode.Unit)
+        asks.push(std.meta.Item.Fn { name: "${info.name}.Ask.${sig.name}", params, return_type: unit_ty, needs: [], overflow: .Default, body })
+    }
+
+    serve.push(unknown(mut b, u, answer_ty))
+    let serve_c = std.meta.param(mut b, 0u32)
+    let serve_op = std.meta.field_expr(mut b, serve_c, "op")
+    let serve_body = std.meta.match_expr(mut b, serve_op, serve)
+    reply.push(unknown(mut b, u, reply_ty))
+    let reply_c = std.meta.param(mut b, 0u32)
+    let reply_op = std.meta.field_expr(mut b, reply_c, "op")
+    let reply_body = std.meta.match_expr(mut b, reply_op, reply)
+
+    let read_call = std.meta.param(mut b, 0u32)
+    let read_answer = std.meta.param(mut b, 1u32)
+    let read = call(mut b, std.meta.emitted_def(4), [], [std.meta.read_arg(read_call), std.meta.read_arg(read_answer)])
+    let read_body = try_(mut b, read)
+    let items: Vec<std.meta.Item> = [
+        std.meta.Item.Type { name: "${info.name}.Reply", linear: false, variants }
+        std.meta.Item.Struct { name: "${info.name}.Ask", fields: [] }
+        std.meta.Item.Struct { name: "${info.name}.Wire", fields: [] }
+        std.meta.Item.Fn { name: "${info.name}.Wire.serve", params: [param_sig("call", call_ty, .Read), param_sig("visit", visit_ty, .Inout)], return_type: answer_ty, needs: [target_ty], overflow: .Default, body: serve_body }
+        std.meta.Item.Fn { name: "${info.name}.Wire.reply", params: [param_sig("call", call_ty, .Read), param_sig("answer", answer_ty, .Read)], return_type: reply_ty, needs: [], overflow: .Default, body: reply_body }
+        std.meta.Item.Impl { trait_def: u.reply, self_type: reply_ty, fns: [std.meta.ImplFn { name: "read", overflow: .Default, body: read_body }] }
+    ]
+    for a in asks { items.push(a.clone()) }
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items }
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_remote(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

@@ -1,0 +1,75 @@
+/// Server functions: a service whose functions run on the server and are called from the browser, with the
+/// same types on both sides. `@derive(vein.Remote)` on `service Api { fn rename(id: u64, title: str) -> str
+/// fails { TitleTaken } }` writes the wire between them:
+///
+/// - `Api.Ask.rename(mut ev, id, title)` asks for it, from the app's `on`.
+/// - `enum Api.Reply` holds every way each call can end, with what it was called with: `Rename { id, title,
+///   value }`, `RenameTitleTaken { id, title, error }` and `RenameFailed { id, title }`. An app that forgets
+///   one doesn't compile.
+/// - `Api.Wire.serve` runs a call on the server; `Api.Wire.reply` reads the answer in the browser.
+///
+/// A function that takes `mut visit: vein.Visit` gets the request's cookies, headers and redirect. That parameter
+/// stays on the server: `Ask` and `Reply` don't have it.
+///
+/// Calling `Api.rename` itself needs a layer for `Api`, which only the server has.
+namespace vein
+
+/// The server couldn't do it: no connection, a database error, or a page older than the server. A server
+/// function may fail with it, and every call can end in it.
+pub struct Failed {}
+
+/// A call or an answer that doesn't fit the functions this side knows.
+pub struct Mismatch {}
+
+/// One call on its way: the function's name and each argument as JSON.
+@derive(std.Json)
+pub struct Call {
+    pub op: str
+    pub args: Vec<str> = []
+}
+
+/// How a call ended: `ok`, the name of one of its errors, or `Failed`; and that value as JSON.
+@derive(std.Json)
+pub struct Answer {
+    pub kind: str
+    pub body: str = ""
+}
+
+pub fn Answer.failed() -> Answer { Answer { kind: "Failed" } }
+
+pub fn vein.wire.call(op: str) -> Call { Call { op: op.clone() } }
+pub fn vein.wire.with<T: std.Json>(move c: Call, v: T) -> Call {
+    let next = move c
+    next.args.push(std.json.encode(v))
+    next
+}
+pub fn vein.wire.ask(mut ev: Event, move c: Call) { ev.calls.push(move c) }
+
+pub fn vein.wire.arg<T: std.Json>(c: Call, i: u64) -> T fails { Mismatch } {
+    if i >= c.args.len() { fail Mismatch {} }
+    std.json.decode<T>(c.args[i]) catch { _ => fail Mismatch {} }
+}
+pub fn vein.wire.answer<T: std.Json>(kind: str, v: T) -> Answer { Answer { kind: kind.clone(), body: std.json.encode(v) } }
+pub fn vein.wire.done(kind: str) -> Answer { Answer { kind: kind.clone() } }
+pub fn vein.wire.take<T: std.Json>(a: Answer) -> T fails { Mismatch } {
+    std.json.decode<T>(a.body) catch { _ => fail Mismatch {} }
+}
+pub fn vein.wire.no_answer<T>() -> T fails { Mismatch } { fail Mismatch {} }
+
+@deriver(
+    derive_remote,
+    outputs: [
+        "enum {T}.Reply",
+        "struct {T}.Ask",
+        "struct {T}.Wire",
+        "fn {T}.Wire.serve",
+        "fn {T}.Wire.reply",
+        "impl vein.Reply for {T}.Reply",
+        "fn {T}.Ask.{op}",
+    ],
+    uses: [
+        Event, Call, Answer, Failed, Visit, Reply,
+        vein.wire.call, vein.wire.with, vein.wire.ask, vein.wire.arg, vein.wire.answer, vein.wire.done, vein.wire.take, vein.wire.no_answer,
+    ],
+)
+pub trait Remote {}

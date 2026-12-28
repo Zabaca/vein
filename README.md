@@ -1,0 +1,113 @@
+# Vein
+
+A small web framework for [Blood](https://github.com/anomalyco/blood). You write the page, its behaviour and its server functions in Blood. The server draws the first page, then the same code runs in the browser as WebAssembly.
+
+**This is an experiment.** Blood is pre-alpha, and Vein has only ever run its own two examples. Don't put it in front of users.
+
+<img src="docs/todo.png" alt="The todo example: a list with drag handles, tick boxes and an add box" width="400">
+
+## An app
+
+This is all of [`examples/counter`](examples/counter/counter.blood):
+
+```blood
+namespace counter
+
+@derive(std.Json, vein.Msg)
+pub enum Msg { Up, Down, Step }
+
+@derive(vein.Model)
+pub struct Model {
+    count: i64 = 0
+    step: i64 = 1
+}
+
+impl vein.Program<Msg, vein.NoReply> for Model {
+    fn start() -> Self { Model {} }
+    fn title(m: Self) -> str { "Counter" }
+    fn draw(m: Self) -> html.Html {
+        vein"""
+        <h1>${"${m.count}"}</h1>
+        <button @click=${Msg.Down}>Less</button> <button @click=${Msg.Up}>More</button>
+        <label>By <input value="${"${m.step}"}" @input=${Msg.Step}></label>
+        """
+    }
+    fn on(mut m: Self, move msg: Msg, mut ev: vein.Event) {
+        match msg {
+            .Up => m.count += m.step
+            .Down => m.count -= m.step
+            .Step => m.step = std.num.parse_i64(ev.value) ?? m.step
+        }
+    }
+    fn reply(mut m: Self, move r: vein.NoReply) {}
+    fn failed(mut m: Self, msg: Msg, value: str) {}
+}
+
+@export("vein")
+pub fn run(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 { vein.run<Model, Msg, vein.NoReply>(op, app, a, b, mut out) }
+
+pub fn root() {}
+```
+
+`draw` turns the state into HTML. `@click`, `@input` and the other events name a message, and `on` changes the state when one arrives. [`web/bridge.js`](web/bridge.js) patches the page to match, keeping focus, the caret and the elements that stayed.
+
+## Server functions
+
+Declare what only the server can do, as in [`examples/todo/api.blood`](examples/todo/api.blood):
+
+```blood
+@derive(vein.Remote)
+pub service Api {
+    /// Renames a todo, unless another has that title. Answers the title as saved.
+    fn rename(id: u64, title: str) -> str fails { TitleTaken, Gone, vein.Failed }
+}
+```
+
+The browser calls `Api.Ask.rename(mut ev, id, title)`. The answer arrives in `reply` as an `Api.Reply`, with one case for the result and one for each error. Change an argument or add an error, and every place that doesn't handle it stops compiling. There is no separate generation step.
+
+A server function can take a `vein.Visit` to read the request's cookies, headers and query, set a cookie or redirect. Logins, sessions and retries are left to the app: a call that fails is tried once, and the app is told.
+
+## Run it
+
+You need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), [Bun](https://bun.sh), and a C compiler that can target WebAssembly. Apple's can't, so on a Mac unpack [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and set `WASI_SDK` to its folder.
+
+```sh
+bun install
+blood pkg fetch
+bun run dev
+```
+
+Then open http://127.0.0.1:3000. Dev mode shows a change when you save the file: styles in place, code after a build that takes a few seconds. A mistake appears at the bottom of the page while the last working version keeps running.
+
+| Command | What it does |
+|---|---|
+| `bun run dev` | Runs the todo example and rebuilds it as you edit |
+| `bun run build` | Builds the todo example into `dist/` |
+| `bun run test` | Runs every browser check; first run `bunx playwright install chromium` |
+| `blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter` | Runs the Blood tests |
+
+It has been run only on an Apple silicon Mac.
+
+## What's where
+
+| Folder | Holds |
+|---|---|
+| `pkg/vein` | Templates, messages, server functions |
+| `pkg/vein/server` | Draws pages and answers the browser |
+| `web/bridge.js` | Vein's JavaScript: patches the page. An app adds a few lines to start it, as in `examples/web/start.js` |
+| `examples/counter` | The smallest app, browser only; `test/counter.mjs` shows the page that loads it |
+| `examples/todo`, `examples/todoserver` | Pages, SQLite, drag to reorder, server functions |
+| `tools` | Dev mode and the build |
+| `test` | Browser checks, and the same app in React to compare timings |
+
+## Limits
+
+- **It redraws every row on every change.** With 1,000 rows, typing one letter takes about 18 ms, against 0.2 ms for the same app in React. Filling the list takes about 29 ms, against 21 ms.
+- The server listens on `127.0.0.1` only, and refuses requests addressed to any other name.
+- Everyone who opens the todo example shares one list, and most changes rewrite it whole.
+- Page layouts, loading and error screens, components with their own state and plain API routes don't exist yet.
+- The page around an app is fixed: it loads `app.css` and `start.js` by name.
+
+## License
+
+[MIT](LICENSE)

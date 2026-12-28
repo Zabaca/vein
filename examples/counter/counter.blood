@@ -1,0 +1,36 @@
+namespace counter
+
+@derive(std.Json, vein.Msg)
+pub enum Msg { Up, Down, Step }
+
+@derive(vein.Model)
+pub struct Model {
+    count: i64 = 0
+    step: i64 = 1
+}
+
+impl vein.Program<Msg, vein.NoReply> for Model {
+    fn start() -> Self { Model {} }
+    fn title(m: Self) -> str { "Counter" }
+    fn draw(m: Self) -> html.Html {
+        vein"""
+        <h1>${"${m.count}"}</h1>
+        <button @click=${Msg.Down}>Less</button> <button @click=${Msg.Up}>More</button>
+        <label>By <input value="${"${m.step}"}" @input=${Msg.Step}></label>
+        """
+    }
+    fn on(mut m: Self, move msg: Msg, mut ev: vein.Event) {
+        match msg {
+            .Up => m.count += m.step
+            .Down => m.count -= m.step
+            .Step => m.step = std.num.parse_i64(ev.value) ?? m.step
+        }
+    }
+    fn reply(mut m: Self, move r: vein.NoReply) {}
+    fn failed(mut m: Self, msg: Msg, value: str) {}
+}
+
+@export("vein")
+pub fn run(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 { vein.run<Model, Msg, vein.NoReply>(op, app, a, b, mut out) }
+
+pub fn root() {}

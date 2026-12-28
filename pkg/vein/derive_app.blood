@@ -1,0 +1,105 @@
+/// Writes what `@derive(vein.Msg)` and `@derive(vein.Model)` add: see `program.blood`.
+namespace vein
+
+priv fn build_msg(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let .Enum { variants, .. } = std.meta.def_info(s, s.target).shape else { fail std.meta.Refused { field: "", reason: "vein.Msg goes on an enum" } }
+    let hole = std.meta.declared_use(s, "vein.Hole")?
+    let write_msg = std.meta.declared_use(s, "vein.write_msg")?
+    let b = std.meta.builder(s)
+    let target = std.meta.named_ty(mut b, s.target)
+
+    let arms: Vec<std.meta.MatchArm> = []
+    for v in variants {
+        if !std.meta.attr_bool(v.attrs, "save")? { continue }
+        let fields: Vec<std.meta.PatField> = []
+        for f in v.fields {
+            let any = std.meta.wild_pat(mut b)
+            fields.push(std.meta.PatField { name: f.name.clone(), pat: any })
+        }
+        let pat = std.meta.push_pat(mut b, std.meta.PatNode.Variant { ty: s.target, variant: v.name.clone(), fields })
+        let yes = std.meta.bool_lit(mut b, true)
+        arms.push(std.meta.arm(mut b, pat, yes))
+    }
+    let every = arms.len() == variants.len()
+    let no = std.meta.bool_lit(mut b, false)
+    let saves = if arms.is_empty() { no } else {
+        if !every {
+            let any = std.meta.wild_pat(mut b)
+            arms.push(std.meta.arm(mut b, any, no))
+        }
+        let m = std.meta.param(mut b, 0u32)
+        std.meta.match_expr(mut b, m, arms)
+    }
+
+    let v = std.meta.param(mut b, 0u32)
+    let t = std.meta.param(mut b, 1u32)
+    let write = call(mut b, write_msg, [target], [std.meta.read_arg(v), std.meta.inout_arg(t)])
+    let items: Vec<std.meta.Item> = [
+        std.meta.Item.Impl { trait_def: s.trait_def, self_type: target, fns: [std.meta.ImplFn { name: "saves", overflow: .Default, body: saves }] }
+        std.meta.Item.Impl { trait_def: hole, self_type: target, fns: [std.meta.ImplFn { name: "write", overflow: .Default, body: write }] }
+    ]
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items }
+}
+
+priv fn build_model(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let .Struct { fields: all, .. } = std.meta.def_info(s, s.target).shape else { fail std.meta.Refused { field: "", reason: "vein.Model goes on a struct" } }
+    let list = std.meta.declared_use(s, "vein.wire.list")?
+    let push = std.meta.declared_use(s, "vein.wire.push")?
+    let check = std.meta.declared_use(s, "vein.wire.check")?
+    let item = std.meta.declared_use(s, "vein.wire.item")?
+    let b = std.meta.builder(s)
+    let fields: Vec<std.meta.Field> = []
+    let names = ""
+    for f in all {
+        if !std.meta.attr_bool(f.attrs, "server")? { continue }
+        if !names.is_empty() { names.push(" ") }
+        names.push(f.name)
+        fields.push(f.clone())
+    }
+
+    let state_names = std.meta.str_lit(mut b, names)
+    let state = call(mut b, list, [], [std.meta.read_arg(state_names)])
+    for f in fields {
+        let m = std.meta.param(mut b, 0u32)
+        let value = std.meta.field_expr(mut b, m, f.name)
+        state = call(mut b, push, [f.ty], [moved(state), std.meta.read_arg(value)])
+    }
+
+    // Every value is read before the first is stored, so a misfit changes nothing.
+    let stmts: Vec<std.meta.Expr> = []
+    for i in 0..fields.len() {
+        let m = std.meta.param(mut b, 0u32)
+        let place = std.meta.field_expr(mut b, m, fields[i].name)
+        let value = std.meta.local(mut b, std.meta.numbered("new_", i))
+        stmts.push(std.meta.push_expr(mut b, std.meta.ExprNode.Assign { place, value }))
+    }
+    let restore = std.meta.block_stmts(mut b, stmts)
+    for back in 0..fields.len() {
+        let i = fields.len() - 1 - back
+        let from = std.meta.param(mut b, 1u32)
+        let at = std.meta.u64_lit(mut b, i + 1)
+        let read = call(mut b, item, [fields[i].ty], [std.meta.read_arg(from), std.meta.read_arg(at)])
+        let value = try_(mut b, read)
+        restore = std.meta.push_expr(mut b, std.meta.ExprNode.Let { ty: fields[i].ty, value, name: std.meta.numbered("new_", i), body: restore })
+    }
+    let from = std.meta.param(mut b, 1u32)
+    let want = std.meta.str_lit(mut b, names)
+    let count = std.meta.u64_lit(mut b, fields.len())
+    let checked = call(mut b, check, [], [std.meta.read_arg(from), std.meta.read_arg(want), std.meta.read_arg(count)])
+    let fits = try_(mut b, checked)
+    let whole = std.meta.block_stmts(mut b, [fits, restore])
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "state", overflow: .Default, body: state }
+        std.meta.ImplFn { name: "restore", overflow: .Default, body: whole }
+    ])
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_msg(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_msg(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_model(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_model(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

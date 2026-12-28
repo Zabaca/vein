@@ -1,0 +1,50 @@
+namespace todoserver
+
+fn say(msg: todo.Msg, value: str) -> str needs { sql.Db } fails { sql.Error } {
+    run(msg, value)?
+    let parts: Vec<str> = load_all()?.items.map { t => "${t.id}:${t.title}:${t.done}:${t.note}" }
+    std.text.join(parts, " ")
+}
+
+fn shown(path: str) -> str needs { sql.Db } fails { vein.Failed } {
+    provide { Live, Todos } {
+        let visit = vein.Visit { path: path.clone() }
+        match vein.server.Backend.page(mut visit)? {
+            .Some(d) => "${d.title} | ${std.text.join(d.kept, " ")}"
+            .None => "none"
+        }
+    }
+}
+
+fn rename(id: u64, title: str) -> str needs { sql.Db } fails { vein.Mismatch } {
+    let call = vein.Call { op: "rename", args: [std.json.encode(id), std.json.encode(title)] }
+    let visit = vein.Visit { path: "/" }
+    let a = provide { Live, Todos } { vein.server.Backend.call(mut visit, call)? }
+    "${a.kind} ${a.body}"
+}
+
+test "messages are saved in order, and a page loads only what it needs" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        prepare()?
+        assert load_all()?.items.len() == 4
+        for id in 1u64..=4 { run(todo.Msg.Remove { id }, "")? }
+        assert say(todo.Msg.Add, " a ")? == "5:a:false:"
+        assert say(todo.Msg.Add, "'; DROP TABLE items; --")? == "5:a:false: 6:'; DROP TABLE items; --:false:"
+        assert rename(6, " b ")? == "ok \"b\""
+        assert rename(6, "A")? == "TitleTaken {\"done\":false}"
+        assert rename(6, "B")? == "ok \"B\""
+        assert rename(6, "b")? == "ok \"b\""
+        assert rename(99, "c")? == "Gone {}"
+        assert say(todo.Msg.Draft, "")? == "5:a:false: 6:b:false:"
+        assert say(todo.Msg.Note { id: 5 }, "hi")? == "5:a:false:hi 6:b:false:"
+        assert say(todo.Msg.Toggle { id: 5 }, "")? == "5:a:true:hi 6:b:false:"
+        assert say(todo.Msg.Move { id: 6 }, "5")? == "6:b:false: 5:a:true:hi"
+        let list = shown("/")?
+        assert !list.contains("\"hi\"") && list.contains("\"b\"")
+        let one = shown("/todo/5")?
+        assert one.starts_with("a | ") && one.contains("hi") && !one.contains("\"b\"")
+        assert shown("/todo/99")? == "none"
+        assert shown("/nope")? == "none"
+    }
+}

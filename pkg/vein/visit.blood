@@ -1,0 +1,58 @@
+/// The request behind a page or a server function, and what to send back with the answer. A server function
+/// takes it as `mut visit: vein.Visit`; the browser neither sees that parameter nor can fill it in.
+namespace vein
+
+pub struct SetCookie {
+    pub name: str
+    pub value: str
+    /// Seconds to keep it; none is until the browser closes, 0 removes it.
+    pub max_age: Option<u64> = .None
+}
+
+pub struct Visit {
+    /// The address being visited, without `?...`. For a message or a server function, the page it came from.
+    pub path: str
+    pub query: Vec<(str, str)> = []
+    pub headers: Vec<(str, str)> = []
+    pub cookies: Vec<(str, str)> = []
+    pub set: Vec<SetCookie> = []
+    pub to: Option<str> = .None
+}
+
+/// The first header of that name, in any letter case.
+pub fn Visit.header(v: Visit, name: str) -> Option<str> {
+    for h in v.headers { if h.0.eq_ignore_ascii_case(name) { return .Some(h.1.clone()) } }
+    .None
+}
+
+/// What follows `name=` in the address, decoded.
+pub fn Visit.param(v: Visit, name: str) -> Option<str> {
+    for q in v.query { if q.0 == name { return .Some(q.1.clone()) } }
+    .None
+}
+
+/// The cookie's value, counting what this answer has set already.
+pub fn Visit.cookie(v: Visit, name: str) -> Option<str> {
+    for c in v.cookies { if c.0 == name { return .Some(c.1.clone()) } }
+    .None
+}
+
+/// Keeps `value` in the browser for `max_age` seconds, out of reach of scripts. Visible ASCII only, without
+/// spaces, quotes, commas, semicolons or backslashes: anything else fails the whole answer.
+pub fn Visit.set_cookie(mut v: Visit, name: str, value: str, max_age: Option<u64>) {
+    v.cookies.retain { c => c.0 != name }
+    v.set.retain { c => c.name != name }
+    if max_age != .Some(0) { v.cookies.push((name.clone(), value.clone())) }
+    v.set.push(SetCookie { name: name.clone(), value: value.clone(), max_age })
+}
+
+pub fn Visit.clear_cookie(mut v: Visit, name: str) { v.set_cookie(name, "", .Some(0)) }
+
+/// Sends the browser to another address of this site. Anything that would leave it goes to the start page
+/// instead, so an address taken from a request can't lead a visitor elsewhere.
+pub fn Visit.redirect(mut v: Visit, path: str) {
+    let ours = path.starts_with("/") && !path.starts_with("//") && !path.contains("\\")
+    let clean = ours
+    for i in 0..path.len() { if path.byte(i) < 33 || path.byte(i) > 126 { clean = false } }
+    v.to = .Some(if clean { path.clone() } else { "/" })
+}

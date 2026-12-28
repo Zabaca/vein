@@ -1,0 +1,287 @@
+namespace todo
+
+@derive(std.Json, vein.Msg, Eq, Show)
+pub enum Msg {
+    Draft
+    @vein.Msg(save: true)
+    Add
+    @vein.Msg(save: true)
+    Toggle { id: u64 }
+    @vein.Msg(save: true)
+    Remove { id: u64 }
+    @vein.Msg(save: true)
+    Reverse
+    @vein.Msg(save: true)
+    Move { id: u64 }
+    Edit { id: u64 }
+    Retitle
+    Save { id: u64 }
+    Leave { id: u64 }
+    Cancel
+    @vein.Msg(save: true)
+    Note { id: u64 }
+    Fill { n: u64 }
+    Bump
+    Hide
+    Discard { id: u64 }
+}
+
+/// Every page and its address. The browser and the server both read addresses with [[route]].
+@derive(std.Json, Eq, Show)
+pub enum Page {
+    List
+    Todo { id: u64 }
+}
+
+pub fn route(path: str) -> Option<Page> {
+    if path == "/" { return .Some(Page.List) }
+    if !path.starts_with("/todo/") { return .None }
+    let id = std.num.parse_u64(path["/todo/".len()..path.len()]) catch { _ => return .None }
+    .Some(Page.Todo { id })
+}
+
+@derive(std.Json)
+pub struct Item {
+    pub id: u64
+    pub title: str
+    pub done: bool = false
+    pub note: str = ""
+}
+
+pub struct Edit {
+    pub id: u64
+    pub title: str
+    /// Waiting for the server to take the new title.
+    pub saving: bool = false
+    /// Why it didn't, shown under the field.
+    pub problem: str = ""
+}
+
+@derive(vein.Model)
+pub struct Model {
+    @vein.Model(server: true)
+    pub page: Page = Page.List
+    pub draft: str = ""
+    pub edit: Option<Edit> = .None
+    /// A title the server refused after the user had gone on to edit another.
+    pub refused: Option<Edit> = .None
+    /// Leaves finished todos out of the list. Kept in a cookie, so each browser has its own.
+    @vein.Model(server: true)
+    pub hide: bool = false
+    /// The last thing that went wrong, until the next change.
+    pub notice: str = ""
+    @vein.Model(server: true)
+    pub next_id: u64 = 1
+    @vein.Model(server: true)
+    pub items: Vec<Item> = []
+}
+
+fn rename(t: Item, edit: Option<Edit>, refused: Option<Edit>) -> html.Html {
+    if edit is .Some(e) {
+        if e.id == t.id {
+            return vein"""
+            <form @submit=${Msg.Save { id: t.id }}>
+              <input autofocus autocomplete="off" aria-label="Edit ${t.title}" value="${e.title}" @input=${Msg.Retitle} @blur=${Msg.Leave { id: t.id }} @keydown.escape=${Msg.Cancel} ${html.flag("readonly", e.saving)} aria-invalid="${!e.problem.is_empty()}">
+              <p class="problem" role="alert">${e.problem}</p>
+            </form>
+            """
+        }
+    }
+    vein"""
+    <button class="name" aria-label="Edit ${t.title}" @click=${Msg.Edit { id: t.id }}><span>${t.title}</span></button>${why(t, refused)}
+    """
+}
+
+/// Why this row still has its old title, when a new one was refused.
+fn why(t: Item, refused: Option<Edit>) -> html.Html {
+    let .Some(r) = refused else { return html.Html.empty() }
+    if r.id != t.id { return html.Html.empty() }
+    vein"""
+    <p class="problem" role="alert">“${r.title}” wasn't saved. ${r.problem}</p>
+    """
+}
+
+fn row(t: Item, edit: Option<Edit>, refused: Option<Edit>) -> html.Html {
+    vein"""
+    <li ${vein.key("${t.id}")} class="${if t.done { "done" } else { "" }}">
+      <button class="grip" aria-label="Move ${t.title}. Drag, or press the up and down arrow keys." @reorder=${Msg.Move { id: t.id }}>⠿</button>
+      <button class="check" aria-pressed="${t.done}" @click=${Msg.Toggle { id: t.id }}>${if t.done { "✓" } else { "" }}</button>
+      <div class="title">${rename(t, edit, refused)}</div>
+      <a class="open" href="/todo/${t.id}" aria-label="Open ${t.title}">›</a>
+      <button class="x" aria-label="Remove" @click=${Msg.Remove { id: t.id }}>×</button>
+    </li>
+    """
+}
+
+fn one(t: Item, edit: Option<Edit>, refused: Option<Edit>, notice: str) -> html.Html {
+    vein"""
+    <nav><a href="/">‹ All todos</a></nav>
+    <h1>${t.title}</h1>
+    <section class="card one ${if t.done { "done" } else { "" }}">
+      <div class="line">
+        <button class="check" aria-pressed="${t.done}" aria-label="Done" @click=${Msg.Toggle { id: t.id }}>${if t.done { "✓" } else { "" }}</button>
+        <div class="title">${rename(t, edit, refused)}</div>
+      </div>
+      <label>Notes<textarea rows="6" placeholder="Saved as you type" @input=${Msg.Note { id: t.id }}>\n${t.note}</textarea></label>
+      <button class="discard" @click=${Msg.Discard { id: t.id }}>Delete this todo</button>
+      <p class="problem notice" role="alert">$notice</p>
+    </section>
+    """
+}
+
+fn list(m: Model) -> html.Html {
+    let rows: Vec<html.Html> = []
+    let left = 0u64
+    for t in m.items {
+        if !t.done { left += 1 } else if m.hide { continue }
+        rows.push(row(t, m.edit, m.refused))
+    }
+    vein"""
+    <h1>Todo, written in Blood</h1>
+    <p>Drawn on the server, saved in SQLite, then live in the browser. All the same code.</p>
+    <section class="card">
+    <form class="add" @submit=${Msg.Add}>
+      <input name="draft" placeholder="What needs doing?" autocomplete="off" value="${m.draft}" @input=${Msg.Draft}>
+      <button>Add</button>
+    </form>
+    <ul>$rows</ul>
+    <footer><span>$left left of ${m.items.len()}</span><button aria-pressed="${m.hide}" @click=${Msg.Hide}>${if m.hide { "Show done" } else { "Hide done" }}</button><button @click=${Msg.Reverse}>Reverse</button></footer>
+    <p class="problem notice" role="alert">${m.notice}</p>
+    </section>
+    """
+}
+
+/// Asks the server for the new title. A blank one, or the same one, just ends the edit: deleting is what × is for.
+fn save(mut m: Model, id: u64, mut ev: vein.Event) {
+    let .Some(e) = m.edit else { return }
+    if e.id != id || e.saving { return }
+    let title = ev.value.trim()
+    let same = m.items.find_index { t => t.id == id && t.title == title } is .Some(_)
+    if title.is_empty() || same { m.edit = .None; return }
+    m.edit = .Some(Edit { id, title: title.clone(), saving: true })
+    Api.Ask.rename(mut ev, id, title)
+}
+
+/// Keeps the field open with the reason, or puts it by the old title if another is being edited by now.
+/// With no edit open the user has cancelled, so there is nothing to say.
+fn refuse(mut m: Model, id: u64, title: str, problem: str) {
+    let .Some(e) = m.edit else { return }
+    let why = Edit { id, title: title.clone(), problem: problem.clone() }
+    if e.id == id { m.edit = .Some(move why) } else { m.refused = .Some(move why) }
+}
+
+/// Puts the item `id` where `onto` is now, shifting the ones between. Unknown ids change nothing.
+fn move_onto(mut items: Vec<Item>, id: u64, onto: u64) {
+    let .Some(from) = items.find_index { t => t.id == id } else { return }
+    let .Some(to) = items.find_index { t => t.id == onto } else { return }
+    let i = from
+    while i < to { items.swap(i, i + 1); i += 1 }
+    while i > to { items.swap(i, i - 1); i -= 1 }
+}
+
+impl vein.Program<Msg, Api.Reply> for Model {
+    /// What the demo opens with, so there is something to drag.
+    fn start() -> Model {
+        let m = Model {}
+        for title in ["Drag me by the dots", "Or focus the dots and press the arrow keys", "Tap this text to edit it", "Add your own above"] {
+            m.items.push(Item { id: m.next_id, title: title.clone() })
+            m.next_id += 1
+        }
+        m
+    }
+
+    fn title(m: Model) -> str {
+        match m.page {
+            Page.List => "Todo, written in Blood"
+            Page.Todo { .. } => if m.items.is_empty() { "Todo" } else { m.items[0].title.clone() }
+        }
+    }
+
+    fn draw(m: Model) -> html.Html {
+        match m.page {
+            Page.List => list(m)
+            Page.Todo { .. } => if m.items.is_empty() { html.Html.empty() } else { one(m.items[0], m.edit, m.refused, m.notice) }
+        }
+    }
+
+    fn on(mut m: Model, move msg: Msg, mut ev: vein.Event) {
+        if vein.Msg.saves(msg) { m.notice = "" }
+        match move msg {
+            Msg.Draft => m.draft = ev.value.clone()
+            Msg.Add => {
+                let title = ev.value.trim()
+                if !title.is_empty() {
+                    m.items.push(Item { id: m.next_id, title: move title })
+                    m.next_id += 1
+                    m.draft = ""
+                }
+            }
+            Msg.Toggle { id } => { for t in mut m.items { if t.id == id { t.done = !t.done } } }
+            Msg.Remove { id } => { m.items.retain { t => t.id != id } }
+            Msg.Reverse => m.items.reverse()
+            Msg.Move { id } => {
+                let onto = std.num.parse_u64(ev.value) catch { _ => return }
+                move_onto(mut m.items, id, onto)
+            }
+            Msg.Edit { id } => {
+                for t in m.items { if t.id == id { m.edit = .Some(Edit { id, title: t.title.clone() }) } }
+                m.refused = .None
+            }
+            Msg.Retitle => { if m.edit is .Some(e) { m.edit = .Some(Edit { id: e.id, title: ev.value.clone(), saving: e.saving }) } }
+            Msg.Save { id } => save(mut m, id, mut ev)
+            // Leaving a title that was just refused gives it up; leaving any other saves it.
+            Msg.Leave { id } => {
+                if m.edit is .Some(e) { if e.id == id && !e.problem.is_empty() { m.edit = .None; return } }
+                save(mut m, id, mut ev)
+            }
+            Msg.Cancel => m.edit = .None
+            Msg.Hide => { m.hide = !m.hide; Api.Ask.hide_done(mut ev, m.hide) }
+            Msg.Discard { id } => Api.Ask.discard(mut ev, id)
+            Msg.Note { id } => { for t in mut m.items { if t.id == id { t.note = ev.value.clone() } } }
+            Msg.Fill { n } => {
+                m.items.clear()
+                for i in 0..n { m.items.push(Item { id: m.next_id + i, title: "Row $i" }) }
+                m.next_id += n
+            }
+            Msg.Bump => { for t in mut m.items { if t.id % 10 == 0 { t.title.push(" !") } } }
+        }
+    }
+
+    /// What the server's answers do to the page.
+    fn reply(mut m: Model, move r: Api.Reply) {
+        match move r {
+            .Rename { id, value, .. } => {
+                for t in mut m.items { if t.id == id { t.title = value.clone() } }
+                if m.edit is .Some(e) { if e.id == id { m.edit = .None } }
+            }
+            .RenameTitleTaken { id, title, error } => refuse(mut m, id, title, if error.done { "You already finished one called that." } else { "You already have one called that." })
+            // Its row is about to go, so the news can't sit there.
+            .RenameGone { id, .. } => {
+                if m.edit is .Some(e) { if e.id == id { m.edit = .None } }
+                m.notice = "That todo was removed on another device."
+            }
+            .RenameFailed { id, title } => refuse(mut m, id, title, "Couldn't reach the server. Press Enter to try again.")
+            .HideDone { .. } => ()
+            .HideDoneFailed { on } => { m.hide = !on; m.notice = "Couldn't reach the server. Try again." }
+            // The server sends the browser back to the list.
+            .Discard { .. } => ()
+            .DiscardFailed { .. } => m.notice = "Couldn't reach the server. Try again."
+        }
+    }
+
+    /// A change the server didn't take. The page is already back to what the server last confirmed; what was typed
+    /// goes back in its field, so nothing has to be written twice.
+    fn failed(mut m: Model, msg: Msg, value: str) {
+        m.notice = "Your last change wasn't saved. Try it again, or reload the page."
+        match msg {
+            Msg.Add => { if m.draft.is_empty() { m.draft = value.clone() } }
+            Msg.Note { id } => { for t in mut m.items { if t.id == id { t.note = value.clone() } } }
+            _ => ()
+        }
+    }
+}
+
+@export("vein")
+pub fn run(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 { vein.run<Model, Msg, Api.Reply>(op, app, a, b, mut out) }
+
+pub fn root() {}

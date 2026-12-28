@@ -1,0 +1,119 @@
+/// The todo app's server: where its data lives, and what each page loads. The rest is `vein.server`.
+namespace todoserver
+
+@derive(sql.Row)
+struct Row { id: i64, title: str, done: bool, note: str }
+
+const MIGRATIONS: [sql.Migration; 2] = [
+    sql.Migration { version: 1, name: "list", up: "CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL, place INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS counter(next_id INTEGER NOT NULL)" },
+    sql.Migration { version: 2, name: "notes", up: "ALTER TABLE items ADD COLUMN note TEXT NOT NULL DEFAULT ''" },
+]
+
+fn item(r: Row) -> todo.Item { todo.Item { id: r.id.to_u64(), title: r.title.clone(), done: r.done, note: r.note.clone() } }
+
+/// A new database opens with the sample rows.
+fn prepare() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = sql.migrate(MIGRATIONS[0..2])?
+    if sql"SELECT count(*) FROM counter".scalar<i64>()? == 0 { save(vein.Program.start<todo.Model>())? }
+}
+
+/// What one page needs, and no more: the list leaves the notes behind, a todo's page reads one row.
+fn load(page: todo.Page) -> Option<todo.Model> needs { sql.Db } fails { sql.Error } {
+    let rows = match page {
+        todo.Page.List => sql"SELECT id, title, done, '' AS note FROM items ORDER BY place".query_as<Row>()?
+        todo.Page.Todo { id } => sql"SELECT id, title, done, note FROM items WHERE id = ${id.to_i64()}".query_as<Row>()?
+    }
+    if page is todo.Page.Todo { .. } { if rows.is_empty() { return .None } }
+    let next = sql"SELECT next_id FROM counter".scalar<i64>()?
+    .Some(todo.Model { page: page.clone(), next_id: next.to_u64(), items: rows.map { r => item(r) } })
+}
+
+fn load_all() -> todo.Model needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, title, done, note FROM items ORDER BY place".query_as<Row>()?
+    let next = sql"SELECT next_id FROM counter".scalar<i64>()?
+    todo.Model { next_id: next.to_u64(), items: rows.map { r => item(r) } }
+}
+
+fn save(m: todo.Model) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM items".exec()?
+    let _ = sql"DELETE FROM counter".exec()?
+    let _ = sql"INSERT INTO counter(next_id) VALUES(${m.next_id.to_i64()})".exec()?
+    for i in 0..m.items.len() {
+        let t = m.items[i].clone()
+        let _ = sql"INSERT INTO items(id, title, done, place, note) VALUES(${t.id.to_i64()}, ${t.title}, ${t.done}, ${i.to_i64()}, ${t.note})".exec()?
+    }
+}
+
+/// Runs one message through the app's own `on` against everything saved, all or nothing.
+fn run(msg: todo.Msg, value: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            let m = load_all()?
+            let ev = vein.Event { value: value.clone() }
+            vein.Program.on(mut m, msg.clone(), mut ev)
+            save(m)?
+        }
+    })?
+}
+
+/// The app's server functions.
+pub layer Live: todo.Api needs { sql.Db } {
+    fn rename(id: u64, title: str) -> str fails { todo.TitleTaken, todo.Gone, vein.Failed } {
+        let title = title.trim()
+        let key = id.to_i64()
+        let other = sql"SELECT id, title, done, '' AS note FROM items WHERE title = $title COLLATE NOCASE AND id <> $key LIMIT 1".query_as<Row>() catch { _ => fail vein.Failed {} }
+        if !other.is_empty() { fail todo.TitleTaken { done: other[0].done } }
+        let changed = sql"UPDATE items SET title = $title WHERE id = $key".exec() catch { _ => fail vein.Failed {} }
+        if changed == 0 { fail todo.Gone {} }
+        title
+    }
+
+    fn hide_done(mut visit: vein.Visit, on: bool) {
+        if on { visit.set_cookie("hide_done", "1", .Some(365 * 24 * 60 * 60)) } else { visit.clear_cookie("hide_done") }
+    }
+
+    fn discard(mut visit: vein.Visit, id: u64) fails { vein.Failed } {
+        let _ = sql"DELETE FROM items WHERE id = ${id.to_i64()}".exec() catch { _ => fail vein.Failed {} }
+        visit.redirect("/")
+    }
+}
+
+pub layer Todos: vein.server.Backend needs { sql.Db, todo.Api } {
+    fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
+        // One address per page: `/todo/5/` is `/todo/5`.
+        if visit.path.len() > 1 && visit.path.ends_with("/") {
+            let path: str = visit.path[0..visit.path.len() - 1].clone()
+            visit.redirect(path)
+            return .None
+        }
+        let .Some(page) = todo.route(visit.path) else { return .None }
+        let found = load(page) catch { _ => fail vein.Failed {} }
+        let .Some(m) = found else { return .None }
+        m.hide = visit.cookie("hide_done") == .Some("1")
+        .Some(vein.server.drawn<todo.Model, todo.Msg, todo.Api.Reply>(m))
+    }
+
+    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } {
+        let m = vein.server.message<todo.Msg>(msg)?
+        run(m, value) catch { _ => fail vein.Failed {} }
+    }
+
+    fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch } { todo.Api.Wire.serve(call, mut visit)? }
+}
+
+/// `todoserver <port> <database file> <folder of browser files>`
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 { std.sys.Stdio.eprintln("usage: todoserver PORT DATABASE FILES"); return 2 }
+        let port = std.num.parse_u64(args[0])?.to_u16()
+        provide { sql.sqlite.Open(args[1], .{}) } {
+            prepare()?
+            provide { Live, Todos } {
+                std.sys.Stdio.eprintln("http://127.0.0.1:$port")
+                vein.server.serve(port, args[2])?
+            }
+        }
+        0
+    }
+}

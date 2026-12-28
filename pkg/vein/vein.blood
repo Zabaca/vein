@@ -1,0 +1,33 @@
+/// A small DOM framework: `draw(model) -> html.Html` plus `on(model, msg, event)`. `program.blood` has the whole of it.
+///
+/// Handlers are data, not closures: `vein.on("click", Msg.Add)` renders the message as JSON into a
+/// `data-v-click` attribute, and the bridge hands that JSON back when the event fires.
+namespace vein
+
+/// What the browser knew when the event fired.
+pub struct Event {
+    /// The control's value (`""` for elements without one). For `reorder`, the `vein.key` of the row
+    /// whose place the dragged row takes.
+    pub value: str = ""
+    /// Server functions to call once the message is done; an app adds them with `Api.Ask.<function>`.
+    pub calls: Vec<Call> = []
+}
+
+/// Sends `msg` when `event` fires on the element: `<button ${vein.on("click", Msg.Add)}>`.
+pub fn on<M: std.Json>(event: str, msg: M) -> html.Attr {
+    html.attr("data-v-$event", std.json.encode(msg))
+}
+
+/// Names an element so the bridge moves it, rather than rewriting it, when a list changes order.
+pub fn key(k: str) -> html.Attr {
+    html.attr("data-v-key", k)
+}
+
+/// A mounted app: its model, the last HTML it drew, the server functions it is waiting to call, and a text the
+/// bridge has yet to read.
+pub struct App<S> {
+    pub model: S
+    pub html: str = ""
+    pub calls: Vec<Call> = []
+    priv text: str = ""
+}

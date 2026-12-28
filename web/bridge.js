@@ -1,0 +1,434 @@
+// vein's browser half: load the app, patch the page to match the HTML it draws, send events back.
+const enc = new TextEncoder(),
+  dec = new TextDecoder()
+// What the browser fires, and the name an app writes. focusout is blur that reaches the root.
+const EVENTS = { click: 'click', input: 'input', change: 'change', submit: 'submit', keydown: 'keydown', focusout: 'blur' }
+
+// What `vein.run` can be asked, and what it answers; `program.blood` has the same numbers.
+const OPEN = 0,
+  HTML = 1,
+  CALLS = 2,
+  READ = 3,
+  SAVES = 4,
+  SEND = 5,
+  RESTORE = 6,
+  VISIT = 7,
+  FAILED = 8,
+  REPLY = 9
+const CHANGED = 1,
+  MISFIT = 2
+
+// With `server: { kept, act, data, call }`, `root` already holds the page the server drew from `kept` (its saved
+// state, a list of texts): the app starts from the same state, finds nothing to change, and just begins to listen.
+// Without a server, `call` may be a function that answers the app's server functions in its place.
+export async function mount(root, wasm, { call, ...rest } = {}) {
+  const server = rest.kept === undefined ? null : rest
+  const {
+    instance: { exports: e },
+  } = await WebAssembly.instantiate(await (await fetch(wasm)).arrayBuffer(), {})
+  e.__wasm_call_ctors?.()
+  let rendering = false
+  const tpl = document.createElement('template')
+
+  const put = s => {
+    const b = enc.encode(s)
+    if (!b.length) return [0, 0]
+    const p = e.blood_alloc(b.length, 16) >>> 0
+    if (!p) throw Error('out of memory')
+    new Uint8Array(e.memory.buffer, p, b.length).set(b)
+    return [p, b.length]
+  }
+  const drop = ([p, n]) => {
+    if (n) e.blood_free(p, n)
+  }
+
+  const run = (op, a = '', b = '') => {
+    const x = put(a),
+      y = put(b),
+      answer = e.vein(op, app, ...x, ...y, 0, 0)
+    drop(x)
+    drop(y)
+    return op === OPEN ? answer : Number(answer)
+  }
+  // Runs an op that answers with a text.
+  const text = op => {
+    const n = run(op)
+    if (!n) return ''
+    const p = e.blood_alloc(n, 16) >>> 0
+    if (!p) throw Error('out of memory')
+    e.vein(READ, app, 0, 0, 0, 0, p, n)
+    const s = dec.decode(new Uint8Array(e.memory.buffer, p, n))
+    e.blood_free(p, n)
+    return s
+  }
+  let app = 0n
+  app = run(OPEN)
+
+  function render() {
+    tpl.innerHTML = text(HTML)
+    const focused = document.activeElement,
+      row = root.contains(focused) && focused.closest('[data-v-key]')
+    const up = []
+    for (let n = focused; row && n !== row; n = n.parentElement) up.push(n.parentElement)
+    fresh = null
+    rendering = true
+    try {
+      children(root, tpl.content)
+    } finally {
+      rendering = false
+    }
+    // A new `autofocus` element takes the focus. If the focused one was replaced, what replaced it in its row does.
+    const next =
+      fresh ??
+      (row?.isConnected && !focused.isConnected
+        ? up.find(n => n.isConnected)?.querySelector('button, input, select, textarea, a[href]')
+        : null)
+    fresh = null
+    if (next) {
+      next.focus({ preventScroll: true })
+      if (next.nodeName === 'INPUT') next.select()
+      return
+    }
+    // Moving an element drops its focus in browsers without moveBefore.
+    if (focused !== document.activeElement && focused?.isConnected && root.contains(focused)) focused.focus({ preventScroll: true })
+  }
+  function send(msg, value = '', typing = false) {
+    if (run(SEND, msg, value) === CHANGED) render()
+    if (server && run(SAVES, msg)) keep(msg, value, typing)
+    for (const c of JSON.parse(text(CALLS) || '[]')) waiting.push({ call: c })
+    post()
+  }
+  function reply(c, answer) {
+    if (run(REPLY, JSON.stringify(c), answer ? JSON.stringify(answer) : '') === CHANGED) render()
+  }
+  // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice.
+  async function hit(url, body) {
+    try {
+      const r = await fetch(url, {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return r.ok ? await r.json() : null
+    } catch {
+      return null
+    }
+  }
+  function keep(msg, value, typing) {
+    // Typing saves as it goes: only the newest text of a field still waiting matters.
+    const last = waiting.at(-1)
+    if (typing && last?.typing && last.msg === msg && !(posting && waiting.length === 1)) last.value = value
+    else waiting.push({ msg, value, typing })
+  }
+  // Fills in the server's fields. A state this app can't read comes from a newer server: load its page and app.
+  function fill(op, { title, kept }) {
+    const answer = run(op, JSON.stringify(kept))
+    if (answer === MISFIT) {
+      location.reload()
+      return false
+    }
+    document.title = title
+    return answer === CHANGED
+  }
+
+  // The page changes at once; the server runs the same messages behind it, one at a time and in order. With all
+  // of them answered, the server's state is the true one: another device may have changed it too. If one failed,
+  // the page goes back to the last state the server sent, and the app hears which message it was.
+  const waiting = []
+  let posting = false,
+    latest = server && { title: document.title, kept: server.kept }
+  async function post() {
+    if (posting) return
+    posting = true
+    const failed = []
+    let news = false,
+      to = null,
+      gone = false
+    while (waiting.length) {
+      const { call: c, msg, value } = waiting[0],
+        path = here
+      const d = !c
+        ? await hit(server.act, { path, msg, value })
+        : typeof call === 'function'
+          ? { answer: await call(c) }
+          : await hit(call, { path, call: c })
+      waiting.shift()
+      if (d?.kept != null) {
+        latest = d
+        news = true
+      }
+      if (c) reply(c, d?.answer)
+      else if (!d) failed.push([msg, value])
+      else gone = d.gone
+      to = d?.to ?? to
+    }
+    posting = false
+    if (failed.length) {
+      let changed = fill(RESTORE, latest)
+      for (const [msg, value] of failed) changed = run(FAILED, msg, value) === CHANGED || changed
+      if (changed) render()
+    } else if (news && fill(RESTORE, latest)) render()
+    for (const go of idle.splice(0)) go(!failed.length)
+    if (to) visit(to)
+    else if (gone) location.reload() // removed on another device
+  }
+  const idle = [],
+    saved = () => (posting ? new Promise(go => idle.push(go)) : true)
+
+  // Goes to another page of the app: fetches only its data and draws it here. Anything unsaved is saved
+  // first, or the new page would load without it; if that fails, a link stays here, where the app has said so.
+  // The last page asked for wins.
+  const address = () => location.pathname + location.search
+  let here = address(),
+    asked = 0
+  async function visit(href, y, hops = 0) {
+    const mine = ++asked
+    let r = null,
+      d = null
+    do {
+      const ok = await saved()
+      if (mine !== asked || (!ok && y === undefined)) return
+      const url = new URL(href, location.href),
+        path = url.pathname + url.search
+      try {
+        r = await fetch(server.data, { headers: { 'x-vein-path': path } })
+        if (r.ok) d = await r.json()
+      } catch {
+        r = null
+      }
+      if (mine !== asked) return
+    } while (posting)
+    if (d?.to && hops < 10) return visit(d.to, y, hops + 1)
+    if (d?.kept == null) {
+      location.assign(href)
+      return
+    } // no such page, or no server: let the browser show it
+    if (y === undefined) {
+      history.replaceState({ y: scrollY }, '')
+      history.pushState(null, '', href)
+    }
+    here = address()
+    latest = d
+    if (fill(VISIT, d)) render()
+    scrollTo(0, y ?? 0)
+    const h = root.querySelector('h1')
+    if (h) {
+      h.tabIndex = -1
+      h.focus({ preventScroll: true, focusVisible: false })
+    }
+  }
+  if (server) {
+    addEventListener('popstate', ev => visit(location.href, ev.state?.y ?? 0))
+    root.addEventListener('click', ev => {
+      const a = ev.target.closest?.('a[href]')
+      if (!a || ev.defaultPrevented || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return
+      if (a.target || a.hasAttribute('download') || a.origin !== location.origin || a.hash) return
+      ev.preventDefault()
+      visit(a.href)
+    })
+  }
+
+  for (const type in EVENTS)
+    root.addEventListener(type, ev => {
+      if (rendering) return // our own patch took the focus away, not the user
+      const names = [`data-v-${EVENTS[type]}`]
+      // Enter that confirms an input method's word isn't a keypress for the app.
+      if (type === 'keydown') {
+        if (ev.isComposing) return
+        names.unshift(`data-v-keydown.${ev.key.toLowerCase()}`)
+      }
+      for (let el = ev.target; el && el !== root; el = el.parentElement) {
+        const name = names.find(n => el.hasAttribute(n))
+        if (!name) continue
+        if (type === 'submit') ev.preventDefault()
+        return send(
+          el.getAttribute(name),
+          type === 'keydown' ? ev.key : ((type === 'submit' ? ev.target.elements[0]?.value : ev.target.value) ?? ''),
+          type === 'input',
+        )
+      }
+    })
+  reorder(root, (el, key) => send(el.getAttribute('data-v-reorder'), key))
+  // What was typed into the server's page before the app was here to hear it.
+  const early = []
+  if (server) {
+    if (run(RESTORE, JSON.stringify(server.kept)) === MISFIT) throw Error('the page and the app are different versions')
+    strip(root)
+    for (const el of root.querySelectorAll('input, textarea'))
+      if (el.value !== el.defaultValue)
+        early.push([
+          el,
+          el.value,
+          el === document.activeElement && el.selectionStart !== null ? [el.selectionStart, el.selectionEnd] : null,
+        ])
+  }
+  render()
+  for (const [el, value, caret] of early)
+    if (el.isConnected) {
+      el.value = value
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      if (caret) el.setSelectionRange(...caret)
+    }
+  return { send: (msg, value) => send(JSON.stringify(msg), value) }
+}
+
+// `@reorder` on a handle inside a keyed row. Dragging it by mouse or finger, or pressing up and down on it,
+// reports the key of the row whose place this one takes. The app reorders its own list; this only asks.
+function reorder(root, ask) {
+  const rowsOf = list => [...list.children].filter(r => keyOf(r) !== null)
+  root.addEventListener('keydown', ev => {
+    const el = ev.target.closest?.('[data-v-reorder]'),
+      row = el?.closest('[data-v-key]')
+    if (!row || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return
+    ev.preventDefault()
+    const rows = rowsOf(row.parentNode),
+      to = rows[rows.indexOf(row) + (ev.key === 'ArrowUp' ? -1 : 1)]
+    if (to) {
+      ask(el, keyOf(to))
+      row.scrollIntoView({ block: 'nearest' })
+    }
+  })
+  root.addEventListener('pointerdown', ev => {
+    const el = ev.target.closest?.('[data-v-reorder]'),
+      row = el?.closest('[data-v-key]')
+    if (!row || ev.button || !ev.isPrimary) return
+    ev.preventDefault()
+    el.focus({ preventScroll: true, focusVisible: false })
+    const list = row.parentNode,
+      id = ev.pointerId,
+      still = matchMedia('(prefers-reduced-motion: reduce)').matches
+    // offsetTop ignores transforms, so rows still sliding into place are measured where they will land.
+    const topOf = r => r.offsetTop - (r.offsetParent === list ? 0 : list.offsetTop + list.clientTop)
+    const inList = y => y - list.getBoundingClientRect().top - list.clientTop + list.scrollTop
+    const grab = inList(ev.clientY) - topOf(row)
+    let y = ev.clientY,
+      frame
+    const follow = () => {
+      row.setAttribute('data-v-dragging', '')
+      // Kept inside the list: a row carried past the end would stretch what the list can scroll.
+      const last = rowsOf(list).at(-1),
+        floor = topOf(last) + last.offsetHeight - row.offsetHeight
+      row.style.transform = `translateY(${Math.max(0, Math.min(floor, inList(y) - grab)) - topOf(row)}px)`
+    }
+    const step = () => {
+      if (!row.isConnected) return end()
+      const box = list.getBoundingClientRect()
+      if (y < box.top + 32) list.scrollTop -= 6
+      else if (y > box.bottom - 32) list.scrollTop += 6
+      const rows = rowsOf(list),
+        at = rows.indexOf(row),
+        mid = inList(y) - grab + row.offsetHeight / 2
+      const middle = r => topOf(r) + r.offsetHeight / 2
+      let to = rows.findIndex((r, i) => i < at && mid < middle(r))
+      if (to < 0) to = rows.findLastIndex((r, i) => i > at && mid > middle(r))
+      if (to >= 0) {
+        const before = new Map(rows.map(r => [r, topOf(r)]))
+        ask(el, keyOf(rows[to]))
+        if (!still)
+          for (const [r, was] of before) {
+            const by = was - topOf(r)
+            if (r !== row && by && r.isConnected)
+              r.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 160, easing: 'cubic-bezier(.2,0,0,1)' })
+          }
+      }
+      follow()
+      frame = requestAnimationFrame(step)
+    }
+    const move = e => {
+      if (e.pointerId === id) y = e.clientY
+    }
+    const end = e => {
+      if (e && e.pointerId !== id) return
+      cancelAnimationFrame(frame)
+      for (const t of ['pointermove', 'pointerup', 'pointercancel']) removeEventListener(t, t === 'pointermove' ? move : end)
+      row.removeAttribute('data-v-dragging')
+      row.style.transform = ''
+      if (!row.getAttribute('style')) row.removeAttribute('style')
+    }
+    // On the window, not the handle: moving the row in the page would drop a capture on it.
+    addEventListener('pointermove', move)
+    addEventListener('pointerup', end)
+    addEventListener('pointercancel', end)
+    frame = requestAnimationFrame(step)
+  })
+}
+
+const keyOf = n => (n.nodeType === 1 ? n.getAttribute('data-v-key') : null)
+// JSX's rule: whitespace that spans a line break is layout of the source, not content.
+const blank = n => n.nodeType === 3 && n.data.includes('\n') && !n.data.trim()
+
+// The last `autofocus` element added by the render under way.
+let fresh = null
+
+// moveBefore keeps focus and running animations; older browsers get insertBefore.
+const place = (from, n, at) => (from.moveBefore && n.parentNode === from ? from.moveBefore(n, at) : from.insertBefore(n, at))
+
+function children(from, to) {
+  let keyed = null
+  for (let n = from.firstChild; n; n = n.nextSibling) {
+    const k = keyOf(n)
+    if (k !== null) (keyed ??= new Map()).set(k, n)
+  }
+  let at = from.firstChild
+  for (let want = to.firstChild, next; want; want = next) {
+    next = want.nextSibling
+    if (blank(want)) continue
+    const k = keyOf(want)
+    let have = null
+    if (k !== null) {
+      have = keyed?.get(k) ?? null
+      keyed?.delete(k)
+    } else {
+      have = at
+      while (have && keyOf(have) !== null) have = have.nextSibling
+    }
+    if (!have || have.nodeName !== want.nodeName) {
+      strip(want)
+      if (want.nodeType === 1) fresh = (want.hasAttribute('autofocus') ? want : want.querySelector('[autofocus]')) ?? fresh
+      from.insertBefore(want, at)
+      continue
+    }
+    if (have !== at) {
+      // One node in the way: send it to the back, so a swap costs two moves and not a thousand.
+      if (at && at.nextSibling === have && keyOf(at) !== null) place(from, at, null)
+      else place(from, have, at)
+    }
+    at = have.nextSibling
+    node(have, want)
+  }
+  while (at) {
+    const n = at.nextSibling
+    at.remove()
+    at = n
+  }
+}
+
+function strip(n) {
+  if (n.nodeName === 'TEXTAREA' || n.nodeName === 'PRE') return // here a line break is content
+  for (let c = n.firstChild, next; c; c = next) {
+    next = c.nextSibling
+    if (blank(c)) c.remove()
+    else if (c.firstChild) strip(c)
+  }
+}
+
+function node(have, want) {
+  if (have.nodeType !== 1) {
+    if (have.data !== want.data) have.data = want.data
+    return
+  }
+  for (const { name, value } of want.attributes) if (have.getAttribute(name) !== value) have.setAttribute(name, value)
+  if (have.attributes.length !== want.attributes.length)
+    for (const { name } of [...have.attributes]) if (!want.hasAttribute(name)) have.removeAttribute(name)
+  if (have.nodeName === 'INPUT') {
+    const v = want.getAttribute('value')
+    if (v !== null && have.value !== v) have.value = v
+    have.checked = want.hasAttribute('checked')
+  }
+  if (have.nodeName === 'TEXTAREA') {
+    if (have.value !== want.value) have.value = want.value
+    return
+  }
+  children(have, want)
+}

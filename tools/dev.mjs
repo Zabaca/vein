@@ -1,0 +1,238 @@
+// Dev mode: save a file and the browser shows it.
+//   bun tools/dev.mjs <app package> <server package> <port> <database> <web folder>
+// It stands in front of the app's server on <port>. After a save it builds both halves, starts the new server next to
+// the old one, and switches over once that answers, so a mistake leaves the last working version up.
+import { watch, mkdirSync, rmSync, copyFileSync, readdirSync } from 'fs'
+import { basename, dirname, join, resolve } from 'path'
+import { command, native, root, wasm as browser } from './blood.mjs'
+
+const [app, server, port, database, web] = process.argv.slice(2)
+if (!web) {
+  console.error('usage: bun tools/dev.mjs APP SERVER PORT DATABASE WEB')
+  process.exit(2)
+}
+const out = join(root, 'dev-out'),
+  dbDir = dirname(resolve(database))
+rmSync(out, { recursive: true, force: true })
+mkdirSync(out)
+
+const session = Date.now().toString(36)
+let build = 0,
+  css = 0,
+  error = null,
+  current = null,
+  wasm = null,
+  marks = ''
+const pages = new Set(),
+  servers = new Set(),
+  said = new TextEncoder()
+const state = () => said.encode(`data: ${JSON.stringify({ build: session + build, css, error })}\n\n`)
+const tell = () => {
+  for (const p of pages)
+    try {
+      p.enqueue(state())
+    } catch {
+      pages.delete(p)
+    }
+}
+
+const digest = async f => Bun.hash(await Bun.file(f).arrayBuffer()).toString(36)
+const freePort = () => {
+  const s = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() }),
+    n = s.port
+  s.stop(true)
+  return n
+}
+
+async function start(file) {
+  const n = freePort()
+  const p = Bun.spawn([...command(file), String(n), basename(database), '.'], { cwd: dbDir, stdout: 'ignore', stderr: 'pipe' })
+  servers.add(p)
+  p.exited.then(() => servers.delete(p))
+  let text = ''
+  ;(async () => {
+    for await (const c of p.stderr) text = (text + new TextDecoder().decode(c)).slice(-4000)
+  })()
+  for (let i = 0; i < 200 && p.exitCode === null && !p.signalCode; i++) {
+    try {
+      await fetch(`http://127.0.0.1:${n}/_vein/ready`)
+      return { p, url: `http://127.0.0.1:${n}` }
+    } catch {
+      await Bun.sleep(25)
+    }
+  }
+  p.kill()
+  await Bun.sleep(20)
+  throw Error('The new server did not start.\n' + text)
+}
+
+async function make() {
+  const from = performance.now(),
+    flags = ['--dev']
+  const [w, s] = await Promise.all([browser(app, 'dev-out/app.wasm', { flags }), native(server, 'dev-out/server', { flags })])
+  const built = performance.now(),
+    took = () => ((performance.now() - from) / 1000).toFixed(1) + ' s'
+  if (w.code || s.code) {
+    // A mistake in shared code breaks both the same way.
+    error = [...new Set([w.code && w.text, s.code && s.text].filter(Boolean))].join('\n\n') || 'The build failed without saying why.'
+    console.log(`\n${error}\n`)
+    return tell()
+  }
+  const now = (await digest(join(out, 'app.wasm'))) + (await digest(join(out, 'server')))
+  if (now !== marks) {
+    // A name of its own: macOS refuses to run a program whose file was overwritten while it ran.
+    const name = `server-${build + 1}`
+    copyFileSync(join(out, 'server'), join(out, name))
+    let next
+    try {
+      next = await start(join(out, name))
+    } catch (e) {
+      error = e.message
+      console.log(`\n${error}\n`)
+      return tell()
+    }
+    const old = current
+    wasm = await Bun.file(join(out, 'app.wasm')).arrayBuffer()
+    current = next
+    marks = now
+    build++
+    // Requests the old one is still answering get to finish.
+    if (old) setTimeout(() => old.p.kill(), 1000)
+    for (const f of readdirSync(out)) if (/^server-/.test(f) && Number(f.slice(7)) < build - 1) rmSync(join(out, f))
+  }
+  error = null
+  console.log(`ready in ${took()} (${((built - from) / 1000).toFixed(1)} s of it building)`)
+  tell()
+}
+let making = false,
+  again = false
+async function remake() {
+  if (making) {
+    again = true
+    return
+  }
+  making = true
+  do {
+    again = false
+    try {
+      await make()
+    } catch (e) {
+      error = String(e?.stack ?? e)
+      console.log(error)
+      tell()
+    }
+  } while (again)
+  making = false
+}
+const soon = (ms, go) => {
+  let t
+  return () => {
+    clearTimeout(t)
+    t = setTimeout(go, ms)
+  }
+}
+
+// In the page: says what went wrong, or shows the new version, with half-typed text put back.
+const client = `{
+const mine = document.currentScript.dataset, key = 'vein-dev', fields = () => [...document.querySelectorAll('input, textarea')]
+const id = f => f.name || f.getAttribute('aria-label') || f.placeholder
+try {
+  const was = JSON.parse(sessionStorage.getItem(key) ?? 'null'); sessionStorage.removeItem(key)
+  if (was?.at === location.href) for (const f of fields()) for (const w of was.fields) if (w.id === id(f) && w.tag === f.tagName) {
+    if (w.value !== undefined && w.value !== f.value) f.value = w.value
+    if (w.on) { f.focus({ preventScroll: true }); f.setSelectionRange(...w.on) }
+  }
+} catch {}
+const box = document.createElement('pre')
+box.id = 'vein-dev-error'; box.setAttribute('role', 'alert')
+box.style.cssText = 'position:fixed;inset:auto 0 0;z-index:99999;margin:0;max-height:60vh;overflow:auto;padding:16px;background:#1d1b1a;color:#ffb4b8;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;border-top:3px solid #ff6b72'
+new EventSource('/_dev/events').onmessage = e => {
+  const s = JSON.parse(e.data)
+  if (s.build !== mine.build && !s.error) {
+    const save = fields().filter(f => f.type !== 'password' && f.type !== 'file').map(f => ({ id: id(f), tag: f.tagName, value: f.name && /^(text|search|email|url|tel|number|textarea)$/.test(f.type) ? f.value : undefined, on: f === document.activeElement ? [f.selectionStart, f.selectionEnd] : undefined }))
+    try { sessionStorage.setItem(key, JSON.stringify({ at: location.href, fields: save })) } catch {}
+    return location.reload()
+  }
+  if (String(s.css) !== mine.css) { mine.css = s.css; for (const l of document.querySelectorAll('link[rel=stylesheet]')) l.href = l.href.split('?')[0] + '?' + s.css }
+  box.textContent = s.error ?? ''
+  if (s.error) document.body.append(box); else box.remove()
+}}`
+const tag = () => `<script src="/_dev/client.js" data-build="${session + build}" data-css="${css}"></script>`
+const plain = { 'cache-control': 'no-store' }
+
+Bun.serve({
+  port: Number(port),
+  hostname: '127.0.0.1',
+  idleTimeout: 0,
+  async fetch(req) {
+    // Another site can point its own name at this machine, and would then count as this one.
+    if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.get('host') ?? '')) return new Response(null, { status: 421 })
+    const url = new URL(req.url)
+    if (url.pathname === '/_dev/client.js') return new Response(client, { headers: { ...plain, 'content-type': 'text/javascript' } })
+    if (url.pathname === '/_dev/events') {
+      let mine
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            mine = c
+            pages.add(c)
+            c.enqueue(state())
+          },
+          cancel() {
+            pages.delete(mine)
+          },
+        }),
+        { headers: { ...plain, 'content-type': 'text/event-stream' } },
+      )
+    }
+    const file = url.pathname.match(/^\/_vein\/files\/([\w.-]+)$/)?.[1]
+    if (file === `${app}.wasm` && wasm) return new Response(wasm, { headers: { ...plain, 'content-type': 'application/wasm' } })
+    if (file)
+      for (const f of [join(web, file), join(root, 'web', file)])
+        if (/\.(js|css)$/.test(file) && (await Bun.file(f).exists())) return new Response(Bun.file(f), { headers: plain })
+    const wait = () =>
+      new Response(
+        `<!doctype html><meta charset="utf-8"><title>Building</title><body style="font:16px system-ui;padding:48px">Building the first version…${tag()}`,
+        { status: 503, headers: { ...plain, 'content-type': 'text/html' } },
+      )
+    if (!current) return wait()
+    const body = req.body ? await req.arrayBuffer() : undefined
+    let r
+    try {
+      r = await fetch(current.url + url.pathname + url.search, { method: req.method, headers: req.headers, body, redirect: 'manual' })
+    } catch {
+      return new Response("The app's server stopped answering.", { status: 502 })
+    }
+    if (!r.headers.get('content-type')?.startsWith('text/html')) return new Response(r.body, { status: r.status, headers: r.headers })
+    const headers = new Headers(r.headers)
+    headers.delete('content-length')
+    return new Response(
+      (await r.text()).replace('</body>', () => tag() + '</body>'),
+      { status: r.status, headers },
+    )
+  },
+})
+const code = soon(50, remake),
+  look = soon(30, () => {
+    css++
+    tell()
+  }),
+  scripts = soon(30, () => {
+    build++
+    tell()
+  })
+for (const d of ['pkg', 'examples'])
+  watch(join(root, d), { recursive: true }, (_, f) => {
+    if (/\.blood$/.test(f ?? '')) code()
+  })
+for (const d of [web, join(root, 'web')])
+  watch(d, (_, f) => {
+    if (/\.css$/.test(f ?? '')) look()
+    else if (/\.js$/.test(f ?? '')) scripts()
+  })
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(0))
+process.on('exit', () => {
+  for (const p of servers) p.kill()
+})
+console.log(`http://127.0.0.1:${port}/`)
+remake()

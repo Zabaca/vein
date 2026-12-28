@@ -1,0 +1,197 @@
+/// The server half of vein. An app provides a [[Backend]]; this turns it into a website: whole pages for
+/// a first visit, just a page's data when the browser already runs the app, and saved messages.
+namespace vein.server
+
+/// One page, drawn, with the state it was drawn from so the browser can carry on from there.
+pub struct Drawn {
+    pub title: str
+    pub body: html.Html
+    /// The model's server fields, which the browser fills in from here.
+    pub kept: Vec<str>
+}
+
+/// Draws an app's model as a page.
+pub fn drawn<S: vein.Program<M, R> + vein.Model, M, R>(m: S) -> Drawn {
+    Drawn { title: vein.Program.title(m), body: vein.Program.draw(m), kept: vein.Model.state(m) }
+}
+
+/// Reads a message the browser sent, refusing any the app doesn't mark `save`.
+pub fn message<M: vein.Msg + std.Json>(text: str) -> M fails { Refused } {
+    let m = std.json.decode<M>(text) catch { _ => fail Refused {} }
+    if !vein.Msg.saves(m) { fail Refused {} }
+    m
+}
+
+/// The message makes no sense, or isn't one the server runs.
+pub struct Refused {}
+
+pub service Backend {
+    /// Loads and draws the page at `visit.path`, or none when there is no such page or it redirects.
+    fn page(mut visit: vein.Visit) -> Option<Drawn> fails { vein.Failed }
+    /// Runs one message and saves what it changed.
+    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, Refused }
+    /// Runs one server function: `Api.Wire.serve(call, mut visit)`.
+    fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch }
+}
+
+@derive(std.Json)
+struct Act { path: str, msg: str, value: str }
+
+@derive(std.Json)
+struct Ask { path: str, call: vein.Call }
+
+/// What the browser gets instead of a drawn page. `gone`: there is no such page (any more).
+@derive(std.Json)
+struct Data { title: str = "", kept: Option<Vec<str>> = .None, to: Option<str> = .None, gone: bool = false, answer: Option<vein.Answer> = .None }
+
+fn shell(d: Drawn) -> html.Html {
+    html"""
+    <!doctype html>
+    <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${d.title}</title>
+    <link rel="stylesheet" href="/_vein/files/app.css"></head>
+    <body><main id="app">${d.body}</main>
+    <script type="application/json" id="vein-kept">${html.json(d.kept)}</script>
+    <script type="module" src="/_vein/files/start.js"></script></body></html>
+    """
+}
+
+fn missing() -> http.Response {
+    http.Response.html(404, html"""
+    <!doctype html>
+    <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Not found</title>
+    <link rel="stylesheet" href="/_vein/files/app.css"></head>
+    <body><main><h1>Nothing here</h1><p>This page doesn't exist, or was removed.</p><p><a href="/">Back to the start</a></p></main></body></html>
+    """)
+}
+
+/// The text before and after the first `mark`.
+fn cut(text: str, mark: str) -> Option<(str, str)> {
+    let at = text.find(mark) catch { _ => return .None }
+    .Some((text[0..at].clone(), text[at + mark.len()..text.len()].clone()))
+}
+
+/// The request as an app sees it, for the page at `address` (which may carry a `?query`).
+fn visit_of(req: http.Request, address: str) -> vein.Visit {
+    let v = vein.Visit { path: address.clone() }
+    if cut(address, "?") is .Some(p) {
+        v.query = http.Form.parse(p.1)
+        v.path = p.0.clone()
+    }
+    // The lines after the request line, up to the empty one. One that isn't text is left out.
+    let raw = req.rx.view_of()
+    let at = req.head().target.off.to_u64()
+    let first = true
+    while at < raw.len() {
+        let end = at
+        while end < raw.len() && raw[end] != 10 { end += 1 }
+        let stop = if end > at && raw[end - 1] == 13 { end - 1 } else { end }
+        if !first {
+            if stop == at { break }
+            let line = std.text.from_utf8_slice(raw[at..stop]) catch { _ => "" }
+            if cut(line, ":") is .Some(h) { v.headers.push((h.0.clone(), h.1.trim())) }
+        }
+        first = false
+        at = end + 1
+    }
+    for part in std.text.split(vein.Visit.header(v, "cookie") ?? "", ";") {
+        if cut(part, "=") is .Some(c) { v.cookies.push((c.0.trim(), c.1.trim())) }
+    }
+    v
+}
+
+/// Adds what the app set on `visit`. Nothing here may be cached: it is one visitor's.
+fn send(move r: http.Response, visit: vein.Visit) -> http.Response {
+    let out = (move r).with_header("cache-control", "no-store")
+    let host = vein.Visit.header(visit, "host") ?? ""
+    // A cookie marked secure is dropped by some browsers over plain http, which only this machine may use.
+    let local = is_local(host)
+    for c in visit.set {
+        let .Some(line) = http.Cookie.format(c.name, c.value, http.CookieOptions { secure: !local, max_age: c.max_age }) else { return http.Response.status(500) }
+        out = (move out).with_added_header("set-cookie", line)
+    }
+    out
+}
+
+/// The state of the visited page, with the answer to a server function if one ran. `None` when loading failed.
+fn state(mut visit: vein.Visit, answer: Option<vein.Answer>) -> Option<Data> needs { Backend } {
+    if visit.to is .Some(to) { return .Some(Data { to: .Some(to.clone()), answer: answer.clone() }) }
+    let found = Backend.page(mut visit) catch { _ => return .None }
+    if visit.to is .Some(to) { return .Some(Data { to: .Some(to.clone()), answer: answer.clone() }) }
+    let .Some(d) = found else { return .Some(Data { gone: true, answer: answer.clone() }) }
+    .Some(Data { title: d.title.clone(), kept: .Some(d.kept.clone()), answer: answer.clone() })
+}
+
+fn data(req: http.Request) -> http.Response needs { Backend } {
+    let visit = visit_of(req, req.header("x-vein-path") ?? "/")
+    let .Some(d) = state(mut visit, .None) else { return http.Response.status(500) }
+    send(http.Response.json(200, d), visit)
+}
+
+/// Another site can't send this content type here without asking first, so it can't act for the user.
+fn ours(req: http.Request) -> bool { (req.header("content-type") ?? "").starts_with("application/json") }
+
+fn call(req: http.Request) -> http.Response needs { Backend } {
+    if !ours(req) { return http.Response.status(415) }
+    let a = req.json<Ask>() catch { _ => return http.Response.status(422) }
+    let visit = visit_of(req, a.path)
+    let answer = Backend.call(mut visit, a.call) catch { _ => return http.Response.status(422) }
+    // It has run, so its answer goes back even if the page can't be loaded after it.
+    let d = state(mut visit, .Some(answer.clone())) ?? Data { answer: .Some(answer) }
+    send(http.Response.json(200, d), visit)
+}
+
+fn act(req: http.Request) -> http.Response needs { Backend } {
+    if !ours(req) { return http.Response.status(415) }
+    let a = req.json<Act>() catch { _ => return http.Response.status(422) }
+    let visit = visit_of(req, a.path)
+    Backend.act(mut visit, a.msg, a.value) catch {
+        Refused { .. } => return http.Response.status(422)
+        _ => return http.Response.status(500)
+    }
+    send(http.Response.json(200, state(mut visit, .None) ?? Data {}), visit)
+}
+
+fn page(req: http.Request) -> http.Response needs { Backend } {
+    let path = std.text.from_utf8_slice(req.path()) catch { _ => return missing() }
+    let query = std.text.from_utf8_slice(req.query()) catch { _ => return missing() }
+    let visit = visit_of(req, if query.is_empty() { path.clone() } else { "$path?$query" })
+    let found = Backend.page(mut visit) catch { _ => return http.Response.status(500) }
+    if visit.to is .Some(to) { return send(http.Response.status(302).with_header("location", to), visit) }
+    let .Some(d) = found else { return send(missing(), visit) }
+    send(http.Response.html(200, shell(d)), visit)
+}
+
+/// Whether `host`, with or without a port, is this machine.
+fn is_local(host: str) -> bool {
+    let name = if cut(host, ":") is .Some(p) { p.0.clone() } else { host.clone() }
+    name == "127.0.0.1" || name == "localhost"
+}
+
+/// `files` is the folder with the app's Wasm, its CSS and vein's own scripts.
+pub layer Site(files: str): http.App needs { Backend, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/_vein/data", 0)?
+        b.add(.Post, "/_vein/act", 1)?
+        b.add(.Get, "/_vein/files/{file}", 2)?
+        b.add(.Post, "/_vein/call", 3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        // Another site can point its own name at this machine, and would then count as this one.
+        if !is_local(req.header("host") ?? "") { return http.Response.status(421) }
+        // Every other address is the app's to answer.
+        if req.route_id == http.NO_ROUTE && req.method() is .Get { return page(req) }
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            0 => data(req)
+            1 => act(req)
+            3 => call(req)
+            _ => http.serve_file(std.path.OsPath.from_str(files), req.param(0) ?? "", req)
+        }
+    }
+}
+
+/// Serves the app on this machine only, until it is stopped.
+pub fn serve(port: u16, files: str) needs { Backend, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Site(files) } { http.serve(port)? }
+}
