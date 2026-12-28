@@ -126,6 +126,119 @@ ok(
   (await names(p)).slice(-2).join() === 'From two,From one again',
   await names(p),
 )
+// saving: what the server sends back
+{
+  const net = [],
+    watch = r => {
+      const path = new URL(r.url()).pathname
+      if (path.startsWith('/_vein/')) net.push(path.slice(7))
+    }
+  p.on('request', watch)
+  const same = async () => JSON.stringify(await names(p)) === JSON.stringify(await names(await fresh()))
+  // The list as a browser sees it that has just opened the page.
+  const fresh = async () => {
+    await q.goto(u)
+    await q.waitForFunction('window.ready')
+    return q
+  }
+  const start = await names(p)
+  const reply = p.waitForResponse('**/_vein/act')
+  await p.locator('.check').nth(2).click()
+  const body = await (await reply).text()
+  await p.locator('.check').nth(2).click()
+  await p.locator('.grip').nth(1).focus()
+  for (const k of ['ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp']) await p.keyboard.press(k)
+  await p.getByText('Reverse').click()
+  await add(p, 'Quick')
+  await p.locator('.x').last().click()
+  await p.getByText('Reverse').click()
+  await saved()
+  ok(
+    'saves the server agrees with: only a mark comes back, never the list',
+    net.length === 10 && net.every(n => n === 'act') && body.length < 200 && !body.includes(start[0]) && (await same()),
+    [net, body],
+  )
+  // Another device changes the list; the next save here brings it in, with one more request.
+  await add(q, 'From the other')
+  await q.waitForTimeout(200)
+  net.length = 0
+  await p.locator('.check').nth(2).click()
+  await saved()
+  ok(
+    'the list changed elsewhere: fetched once, and shown',
+    net.join() === 'act,data' && (await names(p)).includes('From the other') && (await same()),
+    [net, await names(p)],
+  )
+  net.length = 0
+  await p.locator('.check').nth(2).click()
+  await saved()
+  ok('and agreed again after that', net.join() === 'act', net)
+  // Typing goes on while that fetch is under way.
+  await p.route('**/_vein/data', async r => {
+    await Bun.sleep(300)
+    await r.continue()
+  })
+  await q.locator('.x').last().click()
+  await q.waitForTimeout(200)
+  await p.locator('.check').nth(2).click()
+  await p.waitForRequest('**/_vein/data')
+  await p.locator('.check').nth(2).click()
+  await p.locator('form.add input').pressSequentially('half')
+  await p.waitForTimeout(1000)
+  await saved()
+  ok(
+    'a change made during the fetch is kept, and so is what was being typed',
+    (await same()) && (await p.locator('form.add input').inputValue()) === 'half' && !(await names(p)).includes('From the other'),
+    await names(p),
+  )
+  await p.locator('form.add input').fill('')
+  await p.unroute('**/_vein/data')
+  // A rename and two saves on a slow connection, which drops before the last: they are all under way at once.
+  let acts = 0
+  const slow = async r => {
+    await Bun.sleep(400)
+    if (r.request().url().endsWith('/act') && ++acts > 2) await r.abort()
+    else await r.continue()
+  }
+  await p.route('**/_vein/act', slow)
+  await p.route('**/_vein/call', slow)
+  await p.route('**/_vein/data', r => r.abort())
+  const last = (await names(p)).length - 1
+  await p.locator('.name').nth(last).click()
+  await p.keyboard.type('Renamed before the drop')
+  await p.keyboard.press('Enter')
+  await add(p, 'Saved in time')
+  await p.locator('.check').nth(last).click()
+  await p.locator('.x').first().click()
+  await p.locator('form.add input').pressSequentially('kept')
+  await p.locator('.notice:not(:empty)').waitFor()
+  const now = await names(p)
+  ok(
+    'connection lost midway: what was saved stays, only the rest is undone',
+    now[0] === start[0] &&
+      now[last] === 'Renamed before the drop' &&
+      now[last + 1] === 'Saved in time' &&
+      (await p.locator('li').nth(last).getAttribute('class')) === 'done' &&
+      (await p.locator('form.add input').inputValue()) === 'kept' &&
+      (await same()),
+    [now, await names(q), await p.locator('form.add input').inputValue()],
+  )
+  await p.unroute('**/_vein/act')
+  await p.unroute('**/_vein/data')
+  await p.unroute('**/_vein/call')
+  await p.locator('form.add input').fill('')
+  await p
+    .locator('.x')
+    .nth(last + 1)
+    .click()
+  await p.locator('.check').nth(last).click()
+  await p.locator('.name').nth(last).click()
+  await p.keyboard.type(start[last])
+  await p.keyboard.press('Enter')
+  await saved()
+  ok('and saving works again', JSON.stringify(await names(p)) === JSON.stringify(start) && (await same()), [await names(p), start])
+  p.off('request', watch)
+}
 // failing: tried once, page back to what is saved, the typed text returned
 {
   const acts = []

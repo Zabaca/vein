@@ -14,7 +14,10 @@ const OPEN = 0,
   RESTORE = 6,
   VISIT = 7,
   FAILED = 8,
-  REPLY = 9
+  REPLY = 9,
+  TOOK = 10,
+  AGREE = 11,
+  BACK = 12
 const MISFIT = 1
 
 // With `server: { kept, act, data, call }`, `root` already holds the page the server drew from `kept` (its saved
@@ -144,46 +147,65 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
 
   // The page changes at once; the server runs the same messages behind it, one at a time and in order. With all
-  // of them answered, the server's state is the true one: another device may have changed it too. If one failed,
-  // the page goes back to the last state the server sent, and the app hears which message it was.
+  // of them answered, the server's state is the true one. Its last answer carries a mark of that state: the same
+  // mark as the app's own means there is nothing to send. Otherwise, as when another device changed something, the
+  // page's state is fetched. If a message failed, the page first goes back to what the server has, and the app hears
+  // which message it was.
   const waiting = []
-  let posting = false,
-    latest = server && { title: document.title, kept: server.kept }
+  let posting = false
   async function post() {
     if (posting) return
     posting = true
     const failed = []
-    let news = false,
+    let last = null,
       to = null,
-      gone = false
-    while (waiting.length) {
-      const { call: c, msg, value } = waiting[0],
-        path = here
-      const d = !c
-        ? await hit(server.act, { path, msg, value })
-        : typeof call === 'function'
-          ? { answer: await call(c) }
-          : await hit(call, { path, call: c })
-      waiting.shift()
-      if (d?.kept != null) {
-        latest = d
-        news = true
+      gone = false,
+      stale = false
+    do {
+      while (waiting.length) {
+        const { call: c, msg, value } = waiting[0],
+          path = here
+        const d = !c
+          ? await hit(server.act, { path, msg, value })
+          : typeof call === 'function'
+            ? { answer: await call(c) }
+            : await hit(call, { path, call: c })
+        waiting.shift()
+        if (d?.at) last = d
+        if (c) reply(c, d?.answer)
+        else if (d) {
+          run(TOOK, msg, value)
+          gone = d.gone
+        } else failed.push([msg, value])
+        to = d?.to ?? to
       }
-      if (c) reply(c, d?.answer)
-      else if (!d) failed.push([msg, value])
-      else gone = d.gone
-      to = d?.to ?? to
-    }
+      if (failed.length) run(BACK)
+      stale = last !== null && !to && !gone && !run(AGREE, last.at)
+      if (stale) {
+        const d = await load(here)
+        if (waiting.length) continue // the page has moved on since: ask again after that
+        if (d?.kept) fill(RESTORE, d)
+        else {
+          to = d?.to ?? to
+          gone = d?.gone ?? gone
+        }
+      } else if (last) document.title = last.title || document.title
+    } while (waiting.length)
     posting = false
-    if (failed.length) {
-      if (fill(RESTORE, latest)) {
-        for (const [msg, value] of failed) run(FAILED, msg, value)
-        render()
-      }
-    } else if (news && fill(RESTORE, latest)) render()
+    for (const [msg, value] of failed) run(FAILED, msg, value)
+    if (failed.length || stale) render()
     for (const go of idle.splice(0)) go(!failed.length)
     if (to) visit(to)
     else if (gone) location.reload() // removed on another device
+  }
+  // The state of the page at `path`, or null when the server can't be reached.
+  async function load(path) {
+    try {
+      const r = await fetch(server.data, { headers: { 'x-vein-path': path } })
+      return r.ok ? await r.json() : null
+    } catch {
+      return null
+    }
   }
   const idle = [],
     saved = () => (posting ? new Promise(go => idle.push(go)) : true)
@@ -196,19 +218,13 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     asked = 0
   async function visit(href, y, hops = 0) {
     const mine = ++asked
-    let r = null,
-      d = null
+    let d = null
     do {
       const ok = await saved()
       if (mine !== asked || (!ok && y === undefined)) return
       const url = new URL(href, location.href),
         path = url.pathname + url.search
-      try {
-        r = await fetch(server.data, { headers: { 'x-vein-path': path } })
-        if (r.ok) d = await r.json()
-      } catch {
-        r = null
-      }
+      d = await load(path)
       if (mine !== asked) return
     } while (posting)
     if (d?.to && hops < 10) return visit(d.to, y, hops + 1)
@@ -221,7 +237,6 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       history.pushState(null, '', href)
     }
     here = address()
-    latest = d
     if (fill(VISIT, d)) render()
     scrollTo(0, y ?? 0)
     const h = root.querySelector('h1')

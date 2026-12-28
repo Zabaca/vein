@@ -69,6 +69,10 @@ pub fn vein.wire.item<T: std.Json>(list: Vec<str>, i: u64) -> T fails { Mismatch
     std.json.decode<T>(list[i]) catch { _ => fail Mismatch {} }
 }
 
+/// Tells whether two states are the same without sending either: the server answers a change with this, and the
+/// browser, which made the same change, compares it with its own.
+pub fn mark(state: Vec<str>) -> str { "${std.Hash.hash(state)}" }
+
 // What the bridge asks for; `bridge.js` has the same numbers. A text result waits in the app: the answer is its
 // length, and `READ` copies it out.
 priv const OPEN: u32 = 0
@@ -81,6 +85,9 @@ priv const RESTORE: u32 = 6
 priv const VISIT: u32 = 7
 priv const FAILED: u32 = 8
 priv const REPLY: u32 = 9
+priv const TOOK: u32 = 10
+priv const AGREE: u32 = 11
+priv const BACK: u32 = 12
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -131,12 +138,16 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
         RESTORE => {
             let kept = read<Vec<str>>(a) ?? return MISFIT
             Model.restore(mut app.model, kept) catch { _ => return MISFIT }
+            app.sure = kept.clone()
+            app.taken.clear()
         }
         VISIT => {
             let kept = read<Vec<str>>(a) ?? return MISFIT
             let next = Program.start<S>()
             Model.restore(mut next, kept) catch { _ => return MISFIT }
             app.model = move next
+            app.sure = kept.clone()
+            app.taken.clear()
         }
         FAILED => {
             let m = read<M>(a) ?? return MISFIT
@@ -148,6 +159,37 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             // An answer this page can't read is no answer.
             let r = Reply.read<R>(c, got) catch { _ => Reply.read<R>(c, Answer.failed()) catch { _ => return MISFIT } }
             Program.reply(mut app.model, move r)
+            if got.kind == "ok" { app.taken.push(Taken.Answered { call: c.clone(), answer: got.clone() }) }
+        }
+        // The server ran this message too.
+        TOOK => app.taken.push(Taken.Message { msg: text(a) ?? return MISFIT, value: text(b) ?? return MISFIT })
+        // Whether the server, whose state has the mark `a`, ended up with what is here. 1 if so.
+        AGREE => {
+            let state = Model.state(app.model)
+            if mark(state) != (text(a) ?? return 0) { return 0 }
+            app.sure = move state
+            app.taken.clear()
+            return 1
+        }
+        // Back to what the server has: its last known state, and what it has taken since. The browser's own
+        // fields stay, so this runs on a model to the side.
+        BACK => {
+            let m = Program.start<S>()
+            Model.restore(mut m, app.sure) catch { _ => return MISFIT }
+            for t in app.taken {
+                match t {
+                    .Message { msg, value } => {
+                        let ev = Event { value: value.clone() }
+                        let again = std.json.decode<M>(msg) catch { _ => return MISFIT }
+                        Program.on(mut m, move again, mut ev)
+                    }
+                    .Answered { call, answer } => {
+                        let r = Reply.read<R>(call, answer) catch { _ => return MISFIT }
+                        Program.reply(mut m, move r)
+                    }
+                }
+            }
+            Model.restore(mut app.model, Model.state(m)) catch { _ => return MISFIT }
         }
         _ => return MISFIT
     }

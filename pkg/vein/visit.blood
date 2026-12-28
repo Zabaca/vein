@@ -17,6 +17,8 @@ pub struct Visit {
     pub cookies: Vec<(str, str)> = []
     pub set: Vec<SetCookie> = []
     pub to: Option<str> = .None
+    /// The browser shows this page already and needs only its state, so nothing has to be drawn.
+    pub bare: bool = false
 }
 
 /// The first header of that name, in any letter case.

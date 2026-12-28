@@ -4,9 +4,13 @@ namespace todoserver
 @derive(sql.Row)
 struct Row { id: i64, title: str, done: bool, note: str }
 
-const MIGRATIONS: [sql.Migration; 2] = [
+@derive(sql.Row)
+struct Place { place: i64 }
+
+const MIGRATIONS: [sql.Migration; 3] = [
     sql.Migration { version: 1, name: "list", up: "CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL, place INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS counter(next_id INTEGER NOT NULL)" },
     sql.Migration { version: 2, name: "notes", up: "ALTER TABLE items ADD COLUMN note TEXT NOT NULL DEFAULT ''" },
+    sql.Migration { version: 3, name: "gaps", up: "UPDATE items SET place = place * 1024; CREATE INDEX items_place ON items(place)" },
 ]
 
 fn item(r: Row) -> todo.Item { todo.Item { id: r.id.to_u64(), title: r.title.clone(), done: r.done, note: r.note.clone() } }
@@ -14,7 +18,10 @@ fn item(r: Row) -> todo.Item { todo.Item { id: r.id.to_u64(), title: r.title.clo
 /// A new database opens with the sample rows.
 fn prepare() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let _ = sql.migrate(MIGRATIONS[0..2])?
-    if sql"SELECT count(*) FROM counter".scalar<i64>()? == 0 { save(vein.Program.start<todo.Model>())? }
+    if sql"SELECT count(*) FROM counter".scalar<i64>()? == 0 {
+        let _ = sql"INSERT INTO counter(next_id) VALUES(1)".exec()?
+        for t in vein.Program.start<todo.Model>().items { run(todo.Msg.Add, t.title)? }
+    }
 }
 
 /// What one page needs, and no more: the list leaves the notes behind, a todo's page reads one row.
@@ -28,32 +35,65 @@ fn load(page: todo.Page) -> Option<todo.Model> needs { sql.Db } fails { sql.Erro
     .Some(todo.Model { page: page.clone(), next_id: next.to_u64(), items: rows.map { r => item(r) } })
 }
 
-fn load_all() -> todo.Model needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT id, title, done, note FROM items ORDER BY place".query_as<Row>()?
-    let next = sql"SELECT next_id FROM counter".scalar<i64>()?
-    todo.Model { next_id: next.to_u64(), items: rows.map { r => item(r) } }
+/// Between neighbours, so that moving a row needn't touch the others.
+const GAP: i64 = 1024
+
+/// What each saved message does to the database, all or nothing. It has to do what the app's `on` does to the page;
+/// where they differ, the page follows the database.
+fn run(msg: todo.Msg, value: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () { provide { sql.InTx(tx.id()) } { change(msg, value)? } })?
 }
 
-fn save(m: todo.Model) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"DELETE FROM items".exec()?
-    let _ = sql"DELETE FROM counter".exec()?
-    let _ = sql"INSERT INTO counter(next_id) VALUES(${m.next_id.to_i64()})".exec()?
-    for i in 0..m.items.len() {
-        let t = m.items[i].clone()
-        let _ = sql"INSERT INTO items(id, title, done, place, note) VALUES(${t.id.to_i64()}, ${t.title}, ${t.done}, ${i.to_i64()}, ${t.note})".exec()?
+fn change(msg: todo.Msg, value: str) needs { sql.Db } fails { sql.Error } {
+    match msg {
+        todo.Msg.Add => {
+            let title = value.trim()
+            if title.is_empty() { return }
+            let id = sql"SELECT next_id FROM counter".scalar<i64>()?
+            let last = sql"SELECT coalesce(max(place), 0) FROM items".scalar<i64>()?
+            let _ = sql"INSERT INTO items(id, title, done, place) VALUES($id, $title, 0, ${last + GAP})".exec()?
+            let _ = sql"UPDATE counter SET next_id = next_id + 1".exec()?
+        }
+        todo.Msg.Toggle { id } => { let _ = sql"UPDATE items SET done = NOT done WHERE id = ${id.to_i64()}".exec()? }
+        todo.Msg.Remove { id } => { let _ = sql"DELETE FROM items WHERE id = ${id.to_i64()}".exec()? }
+        todo.Msg.Note { id } => { let _ = sql"UPDATE items SET note = $value WHERE id = ${id.to_i64()}".exec()? }
+        todo.Msg.Reverse => { let _ = sql"UPDATE items SET place = -place".exec()? }
+        todo.Msg.Move { id } => {
+            let onto = std.num.parse_u64(value) catch { _ => return }
+            move_onto(id.to_i64(), onto.to_i64())?
+        }
+        _ => ()
     }
 }
 
-/// Runs one message through the app's own `on` against everything saved, all or nothing.
-fn run(msg: todo.Msg, value: str) needs { sql.Db } fails { sql.Error } {
-    sql.tx_write(|mut tx: sql.Tx| -> () {
-        provide { sql.InTx(tx.id()) } {
-            let m = load_all()?
-            let ev = vein.Event { value: value.clone() }
-            vein.Program.on(mut m, msg.clone(), mut ev)
-            save(m)?
-        }
-    })?
+fn place(id: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let found = sql"SELECT place FROM items WHERE id = $id".query_as<Place>()?
+    if found.is_empty() { .None } else { .Some(found[0].place) }
+}
+
+/// Puts the todo `id` where `onto` is now: after it when moving down, before it when moving up.
+fn move_onto(id: i64, onto: i64) needs { sql.Db } fails { sql.Error } {
+    let from = place(id)? ?? return
+    let to = place(onto)? ?? return
+    if from == to { return }
+    let next = if to > from {
+        sql"SELECT place FROM items WHERE place > $to ORDER BY place LIMIT 1".query_as<Place>()?
+    } else {
+        sql"SELECT place FROM items WHERE place < $to ORDER BY place DESC LIMIT 1".query_as<Place>()?
+    }
+    let beyond = if !next.is_empty() { next[0].place } else if to > from { to + 2 * GAP } else { to - 2 * GAP }
+    let middle = to + (beyond - to) / 2
+    if middle == to {
+        // No room left between them: space everything out again.
+        spread()?
+        return move_onto(id, onto)?
+    }
+    let _ = sql"UPDATE items SET place = $middle WHERE id = $id".exec()?
+}
+
+fn spread() needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, title, done, note FROM items ORDER BY place".query_as<Row>()?
+    for i in 0..rows.len() { let _ = sql"UPDATE items SET place = ${(i.to_i64() + 1) * GAP} WHERE id = ${rows[i].id}".exec()? }
 }
 
 /// The app's server functions.
@@ -90,7 +130,7 @@ pub layer Todos: vein.server.Backend needs { sql.Db, todo.Api } {
         let found = load(page) catch { _ => fail vein.Failed {} }
         let .Some(m) = found else { return .None }
         m.hide = visit.cookie("hide_done") == .Some("1")
-        .Some(vein.server.drawn<todo.Model, todo.Msg, todo.Api.Reply>(m))
+        .Some(vein.server.drawn<todo.Model, todo.Msg, todo.Api.Reply>(visit, m))
     }
 
     fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } {

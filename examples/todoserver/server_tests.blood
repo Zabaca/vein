@@ -1,5 +1,11 @@
 namespace todoserver
 
+fn load_all() -> todo.Model needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, title, done, note FROM items ORDER BY place".query_as<Row>()?
+    let next = sql"SELECT next_id FROM counter".scalar<i64>()?
+    todo.Model { next_id: next.to_u64(), items: rows.map { r => item(r) } }
+}
+
 fn say(msg: todo.Msg, value: str) -> str needs { sql.Db } fails { sql.Error } {
     run(msg, value)?
     let parts: Vec<str> = load_all()?.items.map { t => "${t.id}:${t.title}:${t.done}:${t.note}" }
@@ -46,5 +52,46 @@ test "messages are saved in order, and a page loads only what it needs" {
         assert one.starts_with("a | ") && one.contains("hi") && !one.contains("\"b\"")
         assert shown("/todo/99")? == "none"
         assert shown("/nope")? == "none"
+    }
+}
+
+test "the database does to a list what the page does" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let m = load_all()?
+        let seed = 7u64
+        // Enough moves into the same gap to use it up.
+        for step in 0u64..600 {
+            seed = seed * 48271 % 2147483647
+            let id = seed / 8 % 14 + 1
+            let onto = seed / 128 % 14 + 1
+            let (msg, value) = match seed % 8 {
+                0 => (todo.Msg.Add, " n$step ")
+                1 => (todo.Msg.Toggle { id }, "")
+                2 => if step % 5 == 0 { (todo.Msg.Remove { id }, "") } else { (todo.Msg.Add, " ") }
+                3 => (todo.Msg.Note { id }, "note $step")
+                4 => if step % 3 == 0 { (todo.Msg.Reverse, "") } else { (todo.Msg.Move { id }, "junk") }
+                _ => (todo.Msg.Move { id }, "$onto")
+            }
+            run(msg, value)?
+            let ev = vein.Event { value: value.clone() }
+            vein.Program.on(mut m, msg.clone(), mut ev)
+            assert vein.mark(vein.Model.state(load_all()?)) == vein.mark(vein.Model.state(m))
+        }
+        assert m.items.len() > 5
+    }
+}
+
+test "moving into the same gap never runs out of room" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let m = load_all()?
+        for _ in 0..60 {
+            let msg = todo.Msg.Move { id: m.items[3].id }
+            let ev = vein.Event { value: "${m.items[1].id}" }
+            run(msg, ev.value)?
+            vein.Program.on(mut m, msg.clone(), mut ev)
+            assert vein.mark(vein.Model.state(load_all()?)) == vein.mark(vein.Model.state(m))
+        }
     }
 }

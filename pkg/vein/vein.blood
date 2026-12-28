@@ -23,12 +23,20 @@ pub fn key(k: str) -> html.Attr {
     html.attr("data-v-key", k)
 }
 
+enum Taken {
+    Message { msg: str, value: str }
+    Answered { call: Call, answer: Answer }
+}
+
 /// A mounted app: its model, the last HTML it drew and the rows in it, the server functions it is waiting to call, and a text the
 /// bridge has yet to read.
 pub struct App<S> {
     pub model: S
     pub html: str = ""
     priv page: Page = Page {}
+    /// The server's fields as the server last had them, and what it has taken since.
+    priv sure: Vec<str> = []
+    priv taken: Vec<Taken> = []
     pub calls: Vec<Call> = []
     priv text: str = ""
 }
