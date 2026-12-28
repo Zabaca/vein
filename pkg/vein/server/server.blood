@@ -171,14 +171,15 @@ fn is_local(host: str) -> bool {
     name == "127.0.0.1" || name == "localhost"
 }
 
-/// How to reach the app. HTTPS is left to a proxy or the host in front of it, which has to pass on the `Host` header.
+/// How to reach the app. HTTPS is left to a proxy or the host in front of it. That has to pass on the `Host` header:
+/// one that puts its own address there makes every visitor look local, and their cookies are then not marked secure.
 pub struct Settings {
     /// A port alone (`3000`) is for this machine only. `0.0.0.0:3000` lets in every machine that can reach this one.
     pub listen: str
     /// The folder with the app's Wasm, its CSS and vein's own scripts.
     pub files: str
-    /// The addresses visitors use, such as `https://todo.example.com`. This machine's own work without being named;
-    /// a request for any other is refused.
+    /// The addresses visitors use, such as `https://todo.example.com`. A request for any other is refused, except
+    /// `localhost` and `127.0.0.1`, which always work.
     pub sites: Vec<str> = []
 }
 
@@ -192,9 +193,14 @@ fn listening(text: str) -> (u32, u16) fails { BadSettings } {
         let ip = std.sys.Ipv4Addr.parse(p.0) catch { _ => fail BadSettings { why: bad } }
         (ip.bits(), p.1.clone())
     } else { (http.LOOPBACK, text.clone()) }
-    let n = std.num.parse_u64(port) catch { _ => fail BadSettings { why: bad } }
-    if n == 0 || n > 65535 { fail BadSettings { why: bad } }
-    (addr, n.to_u16())
+    (addr, port_of(port) ?? fail BadSettings { why: bad })
+}
+
+/// 1 to 65535, in digits as a browser writes them.
+fn port_of(text: str) -> Option<u16> {
+    let n = std.num.parse_u64(text) catch { _ => return .None }
+    if n == 0 || n > 65535 || "$n" != text { return .None }
+    .Some(n.to_u16())
 }
 
 /// `site` as a browser would write its origin: small letters, and no port when it is the usual one.
@@ -203,24 +209,27 @@ fn origin_of(site: str) -> str fails { BadSettings } {
     let .Some((scheme, rest)) = cut(site.lower(), "://") else { fail BadSettings { why: bad } }
     let usual = if scheme == "https" { ":443" } else if scheme == "http" { ":80" } else { fail BadSettings { why: bad } }
     let host: str = if rest.ends_with(usual) { rest[0..rest.len() - usual.len()].clone() } else { rest.clone() }
-    if host.is_empty() { fail BadSettings { why: bad } }
-    for i in 0..host.len() {
-        let c = host.byte(i)
-        // Letters, digits, `-`, `.` and `:`.
-        if !((c >= 97 && c <= 122) || (c >= 45 && c <= 58 && c != 47)) { fail BadSettings { why: bad } }
+    let name = if cut(host, ":") is .Some(p) {
+        if port_of(p.1) is .None { fail BadSettings { why: bad } }
+        p.0.clone()
+    } else { host.clone() }
+    if name.is_empty() || name.starts_with(".") || name.contains("..") { fail BadSettings { why: bad } }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        // Letters, digits, `-` and `.`.
+        if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46) { fail BadSettings { why: bad } }
     }
     "$scheme://$host"
 }
 
 /// The origin a request with this `Host` was sent to, or none when it is not one of `sites` nor this machine.
-/// Another site can point its own name here, and would then count as this one.
+/// Another site can point its own name here, and would then count as this one. A name that is there under both schemes
+/// counts as https: the request can't tell which, and a cookie must not go out unprotected.
 fn reached(sites: Vec<str>, host: str) -> Option<str> {
-    if is_local(host) { return .Some("http://$host") }
-    for s in sites {
-        let scheme = if s.starts_with("https://") { "https" } else { "http" }
-        if (try origin_of("$scheme://$host")) is .Ok(o) { if o == s { return .Some(s.clone()) } }
+    for scheme in ["https", "http"] {
+        if (try origin_of("$scheme://$host")) is .Ok(o) { if sites.contains(o) { return .Some(o) } }
     }
-    .None
+    if is_local(host) { .Some("http://$host") } else { .None }
 }
 
 /// The website as Blood's server runs it. `sites` are origins, as [[origin_of]] writes them.
@@ -238,9 +247,10 @@ layer Site(files: str, sites: Vec<str>): http.Exchange needs { Backend, std.sys.
 }
 
 fn answer(files: str, sites: Vec<str>, req: http.Request) -> http.Response needs { Backend, std.sys.Fs } {
-    let .Some(origin) = reached(sites, req.header("host") ?? "") else { return http.Response.status(421) }
-    // Every other address is the app's to answer.
-    if req.route_id == http.NO_ROUTE && (req.method() is .Get || req.method() is .Head) { return page(req, origin) }
+    let .Some(origin) = reached(sites, req.header("host") ?? "") else { return http.Response.text(421, "This server doesn't answer to that address. If it should, add it to `sites`.\n") }
+    // Every address outside `/_vein/` is the app's to answer.
+    let own = (std.text.from_utf8_slice(req.path()) catch { _ => "" }).starts_with("/_vein/")
+    if req.route_id == http.NO_ROUTE && !own && (req.method() is .Get || req.method() is .Head) { return page(req, origin) }
     if http.unmatched_response(req) is .Some(answer) { return answer }
     match req.route_id {
         0 => data(req, origin)

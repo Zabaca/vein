@@ -11,7 +11,7 @@ fn why(settings: Settings) -> str {
 test "a port alone is for this machine, an address opens it to others" {
     assert listening("3000")? == (http.LOOPBACK, 3000)
     assert listening("0.0.0.0:80")? == (http.ANY_ADDR, 80)
-    for bad in ["", "0", "65536", "x", ":3000", "0.0.0.0", "0.0.0.0:", "localhost:3000", "1.2.3:4"] {
+    for bad in ["", "0", "65536", "x", ":3000", "0.0.0.0", "0.0.0.0:", "+80", "0080", "localhost:3000", "1.2.3:4"] {
         assert why(Settings { listen: bad.clone(), files: "" }).starts_with("can't listen on `$bad`")
     }
 }
@@ -19,7 +19,7 @@ test "a port alone is for this machine, an address opens it to others" {
 test "a site is written as its origin" {
     assert origin_of("https://Todo.Example.com:443")? == "https://todo.example.com"
     assert origin_of("http://192.168.1.20:3000")? == "http://192.168.1.20:3000"
-    for bad in ["todo.example.com", "https://", "ftp://a.b", "https://a.b/", "https://a.b/x", "https://a b", "https://me@a.b"] {
+    for bad in ["todo.example.com", "https://", "ftp://a.b", "https://a.b/", "https://a.b/x", "https://a b", "https://me@a.b", "https://a.b:", "https://a.b:0443", "https://a.b:99999", "https://a.b:x", "https://:3000", "https://."] {
         assert why(Settings { listen: "1", files: "", sites: [bad.clone()] }).starts_with("`$bad` is no address of a site")
     }
 }
@@ -30,6 +30,9 @@ test "only this machine and the named sites are reached" {
     assert reached(sites, "TODO.example.com") == .Some("https://todo.example.com")
     assert reached(sites, "todo.example.com:443") == .Some("https://todo.example.com")
     assert reached(sites, "192.168.1.20:3000") == .Some("http://192.168.1.20:3000")
+    let both: Vec<str> = ["http://a.b", "https://a.b"]
+    assert reached(both, "a.b") == .Some("https://a.b")
+    assert reached(["https://localhost:3000"], "localhost:3000") == .Some("https://localhost:3000")
     for other in ["", "example.com", "todo.example.com.evil.test", "todo.example.com:80", "192.168.1.20", "localhost.evil.test", "127.0.0.1.evil.test"] {
         assert reached(sites, other) == .None
     }

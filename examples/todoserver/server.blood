@@ -150,6 +150,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error } {
         provide { sql.sqlite.Open(args[1], .{}) } {
             prepare()?
             provide { Live, Todos } {
+                std.sys.Stdio.eprintln("listening on ${settings.listen}")
                 vein.server.serve(settings) catch {
                     vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
                     e => fail e
