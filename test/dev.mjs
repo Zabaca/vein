@@ -153,6 +153,22 @@ try {
   bad++
   console.log('FAIL', e.message)
 }
+{
+  const q = await b.newPage()
+  await q.goto(u)
+  await q.waitForFunction('window.ready')
+  await p.goto(u)
+  await p.waitForFunction('window.ready')
+  await p.locator('form.add input').fill('Seen on both')
+  await p.keyboard.press('Enter')
+  ok(
+    'a change shows on another page here too',
+    await q.waitForSelector('text=Seen on both').then(
+      () => true,
+      () => false,
+    ),
+  )
+}
 const names = [await as('evil.example', u), await as('evil.example', u + '_dev/events'), await as('localhost:' + PORT, u)]
 if (names.join() === '421,421,200') console.log('ok   answers only to its own name')
 else {

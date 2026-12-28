@@ -103,6 +103,36 @@ The server answers with a short mark of the state it ended up with. If the brows
 
 Ticking a todo in a list of 1,000 takes the server about 0.3 ms, and it sends 0.1 KB back.
 
+## Live pages
+
+A page that is open updates by itself when something it shows is changed on another page or device. The server only tells it to look; the page then fetches its data if that differs, and redraws the rows that changed. What someone is typing stays.
+
+By default every page hears of every save. In an app with many users, have each page name what it shows, and it hears of nothing else:
+
+```blood
+visit.watch("list ${id}")     // while loading a page
+visit.changed("list ${id}")   // in a server function or a route, for what isn't on the page itself
+visit.unchanged()             // in a server function that only reads
+```
+
+For data that something else writes, such as a dashboard's numbers, set `tick_ms` in the `Settings` and answer the names that changed from `tick`.
+
+## API routes
+
+`route` in the app's `Backend` answers any address with data instead of a page: a webhook, a download, an API for other programs.
+
+```blood
+fn route(mut visit: vein.Visit, at: str, req: http.Request) -> Option<http.Response> fails { vein.Failed } {
+    match at {
+        "GET /todos.csv" => .Some(csv(rows()?))
+        "POST /api/todos" => .Some(add(req, mut visit)?)
+        _ => .None
+    }
+}
+```
+
+The app checks who is asking. Another website can make a visitor's browser send a simple `POST`, so a route that changes something needs a signature, a key, or at least a JSON content type. A request can carry up to 1 MB.
+
 ## Layouts, loading and errors
 
 - **A shared layout** is an ordinary function that takes the page's HTML and wraps it.
@@ -162,8 +192,9 @@ It has been run only on an Apple silicon Mac.
 
 - A list redraws only the rows that changed if it uses `page.each`. Any other part of the page is redrawn on every change.
 - Everyone who opens the todo example shares one list.
-- After a save the server still reads the page's data to check that the browser has it right. If another device changed something, all of it is sent again, not only what differs.
-- Components with their own state and plain API routes don't exist yet.
+- After a save the server still reads the page's data to check that the browser has it right. If another device changed something, all of it is sent again, not only what differs, to every open page that shows it.
+- Components with their own state don't exist yet.
+- Live pages are for one server process: a second one wouldn't hear of the first one's changes.
 - If the server can't be reached, a link leads to the browser's own error page.
 
 ## License

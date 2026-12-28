@@ -89,6 +89,7 @@ priv const TOOK: u32 = 10
 priv const AGREE: u32 = 11
 priv const BACK: u32 = 12
 priv const GOING: u32 = 13
+priv const MARK: u32 = 14
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -176,6 +177,10 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             app.sure = move state
             app.taken.clear()
             return 1
+        }
+        MARK => {
+            app.text = mark(Model.state(app.model))
+            return app.text.len()
         }
         // Back to what the server has: its last known state, and what it has taken since. The browser's own
         // fields stay, so this runs on a model to the side.

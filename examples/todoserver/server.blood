@@ -118,6 +118,18 @@ pub layer Live: todo.Api needs { sql.Db } {
     }
 }
 
+/// A cell as spreadsheets read it.
+fn cell(text: str) -> str { "\"${text.replace("\"", "\"\"")}\"" }
+
+fn csv(rows: Vec<Row>) -> http.Response {
+    let out = "title,done,note\r\n"
+    for r in rows { out.push("${cell(r.title)},${r.done},${cell(r.note)}\r\n") }
+    http.Response.text(200, out).with_content_type("text/csv; charset=utf-8").with_header("content-disposition", "attachment; filename=\"todos.csv\"")
+}
+
+@derive(std.Json)
+struct NewTodo { title: str }
+
 /// What a link to the page shows where it is shared.
 fn preview(title: str, address: str) -> html.Html {
     html"""
@@ -140,6 +152,24 @@ pub layer Todos: vein.server.Backend needs { sql.Db, todo.Api } {
         let d = vein.server.drawn<todo.Model, todo.Msg, todo.Api.Reply>(visit, m)
         if !visit.bare { d.head = preview(d.title, "${visit.origin}${visit.path}") }
         .Some(move d)
+    }
+
+    fn route(mut visit: vein.Visit, at: str, req: http.Request) -> Option<http.Response> fails { vein.Failed } {
+        match at {
+            "GET /todos.csv" => {
+                let rows = sql"SELECT id, title, done, note FROM items ORDER BY place".query_as<Row>() catch { _ => fail vein.Failed {} }
+                .Some(csv(rows))
+            }
+            // For other programs. A page can't send this content type to another site, so none can add todos here.
+            "POST /api/todos" => {
+                if !(req.header("content-type") ?? "").starts_with("application/json") { return .Some(http.Response.status(415)) }
+                let new = req.json<NewTodo>() catch { _ => return .Some(http.Response.status(422)) }
+                run(todo.Msg.Add, new.title) catch { _ => fail vein.Failed {} }
+                visit.changed()
+                .Some(http.Response.status(201))
+            }
+            _ => .None
+        }
     }
 
     fn document(visit: vein.Visit, d: vein.server.Drawn) -> html.Html {

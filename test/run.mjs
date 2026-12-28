@@ -1,5 +1,5 @@
 // Every browser check. Builds everything it tests first, so no check can run on an old build.
-import { cpSync, mkdirSync, rmSync } from 'fs'
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { native, root, wasm } from '../tools/blood.mjs'
 import { out } from './lib.mjs'
@@ -32,11 +32,20 @@ for (const f of ['index.html', 'app.css']) cpSync(join(root, 'examples/web', f),
 for (const f of ['start.js', 'app.css', 'icon.svg']) cpSync(join(root, 'examples/web', f), join(files, f))
 for (const d of [page, files]) cpSync(join(root, 'web/bridge.js'), join(d, 'bridge.js'))
 cpSync(join(page, 'todo.wasm'), join(files, 'todo.wasm'))
+// The same app without live updates.
+const still = join(server, 'still')
+cpSync(files, still, { recursive: true })
+const start = readFileSync(join(files, 'start.js'), 'utf8')
+if (!start.includes(", live: '/_vein/live'")) throw Error('start.js has changed')
+writeFileSync(join(still, 'start.js'), start.replace(", live: '/_vein/live'", ''))
 
 async function check(...args) {
   const p = Bun.spawn(['bun', ...args], { cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe' })
+  // One that hangs says how far it came.
+  const stop = setTimeout(() => (console.error(args.join(' ') + ' took too long'), p.kill()), 120_000)
   const text = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text())
   console.log(`\n${args.join(' ')}\n${text.trim()}`)
+  clearTimeout(stop)
   return await p.exited
 }
 let failed = 0
@@ -48,6 +57,7 @@ const together = [
   ['server.mjs'],
   ['access.mjs'],
   ['pages.mjs'],
+  ['live.mjs'],
   ['counter.mjs'],
 ]
 for (const code of await Promise.all(together.map(a => check(...a)))) if (code) failed++

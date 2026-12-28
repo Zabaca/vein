@@ -199,7 +199,13 @@ Bun.serve({
     const body = req.body ? await req.arrayBuffer() : undefined
     let r
     try {
-      r = await fetch(current.url + url.pathname + url.search, { method: req.method, headers: req.headers, body, redirect: 'manual' })
+      r = await fetch(current.url + url.pathname + url.search, {
+        method: req.method,
+        headers: req.headers,
+        body,
+        redirect: 'manual',
+        signal: req.signal,
+      })
     } catch {
       return new Response("The app's server stopped answering.", { status: 502 })
     }

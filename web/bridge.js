@@ -18,11 +18,13 @@ const OPEN = 0,
   TOOK = 10,
   AGREE = 11,
   BACK = 12,
-  GOING = 13
+  GOING = 13,
+  MARK = 14
 const MISFIT = 1
 
-// With `server: { kept, act, data, call }`, `root` already holds the page the server drew from `kept` (its saved
+// With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
 // state, a list of texts): the app starts from the same state, finds nothing to change, and just begins to listen.
+// `live` keeps a connection open on which the server says when to look for changes made elsewhere; leave it out for none.
 // Without a server, `call` may be a function that answers the app's server functions in its place.
 export async function mount(root, wasm, { call, ...rest } = {}) {
   const server = rest.kept === undefined ? null : rest
@@ -123,7 +125,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       const r = await fetch(url, {
         method: 'POST',
         keepalive: true,
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-vein-by': me },
         body: JSON.stringify(body),
       })
       return r.ok ? await r.json() : null
@@ -157,6 +159,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   async function post() {
     if (posting) return
     posting = true
+    turn++
     const failed = []
     let last = null,
       to = null,
@@ -197,12 +200,15 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     if (failed.length || stale) render()
     for (const go of idle.splice(0)) go(!failed.length)
     if (to) visit(to)
-    else if (gone) location.reload() // removed on another device
+    else if (gone)
+      location.reload() // removed on another device
+    else if (behind) follow()
   }
   // The state of the page at `path`, or null when the server can't be reached.
-  async function load(path) {
+  // With the mark `at` of what this page has, the answer leaves out a state that is the same.
+  async function load(path, at = '') {
     try {
-      const r = await fetch(server.data, { headers: { 'x-vein-path': path } })
+      const r = await fetch(server.data, { headers: { 'x-vein-path': path, 'x-vein-at': at } })
       return r.ok ? await r.json() : null
     } catch {
       return null
@@ -210,6 +216,43 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   const idle = [],
     saved = () => (posting ? new Promise(go => idle.push(go)) : true)
+
+  // Changes made elsewhere. The server only says that there are some; the page then fetches its state if it differs
+  // from its own, and gives way to anything the user does meanwhile.
+  const me = Math.random().toString(36).slice(2)
+  let line = null,
+    behind = false,
+    following = false,
+    turn = 0 // counts saves and visits: what was fetched before one is out of date after it
+  async function follow() {
+    behind = true
+    if (following || posting) return
+    following = true
+    while (behind && !posting) {
+      behind = false
+      const mine = turn,
+        d = await load(here, text(MARK))
+      if (mine !== turn) behind = true
+      else if (d?.kept) {
+        if (fill(RESTORE, d)) render()
+      } else if (d?.to) visit(d.to)
+      else if (d?.gone) location.reload()
+    }
+    following = false
+  }
+  // Only a page in sight keeps its line: a browser allows few connections to one site, and a page that comes back
+  // hears at once if it missed something.
+  function listen() {
+    line?.close()
+    line = null
+    if (!server?.live || document.visibilityState === 'hidden') return
+    const mine = (line = new EventSource(`${server.live}?${new URLSearchParams({ page: here, at: text(MARK) })}`))
+    mine.onmessage = ev => ev.data === me || follow()
+    // The browser opens a lost connection again by itself, but not after an answer such as a proxy's 502.
+    mine.onerror = () => {
+      if (mine.readyState === EventSource.CLOSED) setTimeout(() => line === mine && listen(), 3000)
+    }
+  }
 
   // Goes to another page of the app: fetches only its data and draws it here. Anything unsaved is saved
   // first, or the new page would load without it; if that fails, a link stays here, where the app has said so.
@@ -245,8 +288,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       history.pushState(null, '', href)
     }
     here = address()
+    turn++
     run(GOING)
     if (fill(VISIT, d)) render()
+    listen()
     scrollTo(0, y ?? 0)
     const h = root.querySelector('h1')
     if (h) {
@@ -306,6 +351,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       el.dispatchEvent(new Event('input', { bubbles: true }))
       if (caret) el.setSelectionRange(...caret)
     }
+  listen()
+  document.addEventListener('visibilitychange', listen)
+  addEventListener('pagehide', () => line?.close())
+  addEventListener('pageshow', ev => ev.persisted && listen())
   return { send: (msg, value) => send(JSON.stringify(msg), value) }
 }
 

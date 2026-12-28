@@ -1,4 +1,5 @@
-// The todo example with its server and database, in real browsers.
+// The todo example with its server and database, in real browsers. Without live updates, which would bring in another
+// device's changes before a save does; those are in live.mjs.
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
 import { as, out } from './lib.mjs'
@@ -11,7 +12,7 @@ await Bun.sleep(300) // one left by a run that crashed
 for (const x of ['', '-wal', '-shm']) rmSync(L + '/test.db' + x, { force: true })
 let srv
 const up = async () => {
-  srv = Bun.spawn([...command('./todoserver'), String(PORT), 'test.db', 'files'], { cwd: L, stderr: 'ignore' })
+  srv = Bun.spawn([...command('./todoserver'), String(PORT), 'test.db', 'still'], { cwd: L, stderr: 'ignore' })
   for (let i = 0; i < 100; i++) {
     try {
       await fetch(u)
