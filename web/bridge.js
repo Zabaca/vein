@@ -74,6 +74,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
 
   // What is on the page now, list by list: the rows a note from the app can stand for.
   const rows = new Map()
+  // Answers whether a new `autofocus` element took the focus.
   function render() {
     const n = run(HTML)
     if (!n) return
@@ -102,11 +103,13 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       (row?.isConnected && !focused.isConnected
         ? up.find(n => n.isConnected)?.querySelector('button, input, select, textarea, a[href]')
         : null)
+    const asked = next !== null && next === fresh
     fresh = null
     if (next) {
       next.focus({ preventScroll: true })
       if (next.nodeName === 'INPUT') next.select()
-      return
+      if (next.nodeName === 'TEXTAREA') next.setSelectionRange(next.value.length, next.value.length)
+      return asked
     }
     // Moving an element drops its focus in browsers without moveBefore.
     if (focused !== document.activeElement && focused?.isConnected && root.contains(focused)) focused.focus({ preventScroll: true })
@@ -397,11 +400,13 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     leaving = false
     files.clear()
     run(GOING)
-    if (fill(VISIT, d)) render()
+    const taken = fill(VISIT, d) && render()
     listen()
     scrollTo(0, y ?? 0)
+    // The title takes the focus, so that a screen reader says where this is, unless the page has a field for it. On a
+    // touch screen that field would bring up the keyboard over a page nobody has read yet.
     const h = root.querySelector('h1')
-    if (h) {
+    if (h && !(taken && matchMedia('(hover: hover)').matches)) {
       h.tabIndex = -1
       h.focus({ preventScroll: true, focusVisible: false })
     }
@@ -421,18 +426,20 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     root.addEventListener(type, ev => {
       if (rendering) return // our own patch took the focus away, not the user
       const names = [`data-v-${EVENTS[type]}`]
+      let key = null
       // Enter that confirms an input method's word isn't a keypress for the app.
       if (type === 'keydown') {
         if (ev.isComposing) return
-        names.unshift(`data-v-keydown.${ev.key.toLowerCase()}`)
+        if (!ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) names.unshift((key = `data-v-keydown.${ev.key.toLowerCase()}`))
       }
       for (let el = ev.target; el && el !== root; el = el.parentElement) {
         const name = names.find(n => el.hasAttribute(n))
         if (!name) continue
-        if (type === 'submit') ev.preventDefault()
+        // A key the app names does what the app says instead of what it does by itself.
+        if (type === 'submit' || name === key) ev.preventDefault()
         const from = type === 'submit' ? [...ev.target.elements] : [ev.target],
           picked = type === 'submit' || type === 'change' ? from.flatMap(f => [...(f.files ?? [])]) : []
-        send(el.getAttribute(name), type === 'keydown' ? ev.key : (from[0]?.value ?? ''), type === 'input', picked)
+        send(el.getAttribute(name), type === 'keydown' && name !== key ? ev.key : (from[0]?.value ?? ''), type === 'input', picked)
         // So that picking the same file again is a change too. One in a form stays for the form to send.
         if (type === 'change' && picked.length && !ev.target.form?.closest('[data-v-submit]')) ev.target.value = ''
         return

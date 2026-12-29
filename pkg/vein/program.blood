@@ -16,7 +16,8 @@ pub trait Program<M, R> {
     fn on(mut m: Self, move msg: M, mut ev: Event)
     /// How a server function ended.
     fn reply(mut m: Self, move r: R)
-    /// The server didn't take this message. The model is back to what the server last sent.
+    /// The server didn't take this message. The model is back to what the server last sent. Keep what was typed in a
+    /// field of the page's own: the server's fields are filled in again as soon as it answers.
     fn failed(mut m: Self, msg: M, value: str)
 }
 

@@ -73,6 +73,8 @@ pub struct Model {
     /// Leaves finished todos out of the list. Kept in a cookie, so each browser has its own.
     @vein.Model(server: true)
     pub hide: bool = false
+    /// The note as typed, for the todo `id`, when it couldn't be saved.
+    pub unsaved: Option<Edit> = .None
     /// The last thing that went wrong, until the next change.
     pub notice: str = ""
     @vein.Model(server: true)
@@ -150,7 +152,7 @@ fn picture(t: Item, sending: Vec<vein.Sending>) -> html.Html {
     """
 }
 
-fn one(t: Item, edit: Option<Edit>, refused: Option<Edit>, notice: str, sending: Vec<vein.Sending>) -> html.Html {
+fn one(t: Item, edit: Option<Edit>, refused: Option<Edit>, note: str, notice: str, sending: Vec<vein.Sending>) -> html.Html {
     vein"""
     <nav><a href="/">‹ All todos</a></nav>
     <h1>${t.title}</h1>
@@ -159,12 +161,17 @@ fn one(t: Item, edit: Option<Edit>, refused: Option<Edit>, notice: str, sending:
         <button class="check" aria-pressed="${t.done}" aria-label="Done" @click=${Msg.Toggle { id: t.id }}>${if t.done { "✓" } else { "" }}</button>
         <div class="title">${rename(t, edit, refused)}</div>
       </div>
-      <label>Notes<textarea rows="6" placeholder="Saved as you type" @input=${Msg.Note { id: t.id }}>\n${t.note}</textarea></label>
+      <label>Notes<textarea rows="6" placeholder="Saved as you type" @input=${Msg.Note { id: t.id }}>\n$note</textarea></label>
       ${picture(t, sending)}
       <button class="discard" @click=${Msg.Discard { id: t.id }}>Delete this todo</button>
       <p class="problem notice" role="alert">$notice</p>
     </section>
     """
+}
+
+fn note(m: Model) -> str {
+    let t = m.items[0]
+    if about(m.unsaved, t.id) is .Some(e) { e.title.clone() } else { t.note.clone() }
 }
 
 fn list(m: Model, mut page: vein.Page) -> html.Html {
@@ -238,7 +245,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
     fn draw(m: Model, mut page: vein.Page) -> html.Html {
         let shown = match m.page {
             Page.List => list(m, mut page)
-            Page.Todo { .. } => if m.items.is_empty() { html.Html.empty() } else { one(m.items[0], m.edit, m.refused, m.notice, page.sending) }
+            Page.Todo { .. } => if m.items.is_empty() { html.Html.empty() } else { one(m.items[0], m.edit, m.refused, note(m), m.notice, page.sending) }
         }
         vein"""
         <div class="going" role="progressbar" aria-label="Loading" ${html.flag("hidden", page.going is .None)}></div>${shown}
@@ -286,7 +293,10 @@ impl vein.Program<Msg, Api.Reply> for Model {
                 Api.Ask.add_photo(mut ev, id, photo)
             }
             Msg.NoPicture { id } => { m.notice = ""; Api.Ask.remove_photo(mut ev, id) }
-            Msg.Note { id } => { for t in mut m.items { if t.id == id { t.note = ev.value.clone() } } }
+            Msg.Note { id } => {
+                m.unsaved = .None
+                for t in mut m.items { if t.id == id { t.note = ev.value.clone() } }
+            }
             Msg.Fill { n } => {
                 m.items.clear()
                 for i in 0..n { m.items.push(Item { id: m.next_id + i, title: "Row $i" }) }
@@ -330,7 +340,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
         m.notice = "Your last change wasn't saved. Try it again, or reload the page."
         match msg {
             Msg.Add => { if m.draft.is_empty() { m.draft = value.clone() } }
-            Msg.Note { id } => { for t in mut m.items { if t.id == id { t.note = value.clone() } } }
+            Msg.Note { id } => m.unsaved = .Some(Edit { id, title: value.clone() })
             _ => ()
         }
     }

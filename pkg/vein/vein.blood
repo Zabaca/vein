@@ -7,7 +7,8 @@ namespace vein
 /// What the browser knew when the event fired.
 pub struct Event {
     /// The control's value (`""` for elements without one). For `reorder`, the `vein.key` of the row
-    /// whose place the dragged row takes.
+    /// whose place the dragged row takes. For `keydown`, the key; one that the event names, as in `@keydown.enter`,
+    /// gives the control's value instead, counts only without Shift, Ctrl, Alt or Cmd, and does nothing else.
     pub value: str = ""
     /// What was picked in a file input, or in all of a form's when it is submitted.
     pub files: Vec<File> = []

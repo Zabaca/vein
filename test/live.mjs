@@ -238,6 +238,32 @@ await a.locator('.notice:not(:empty)').waitFor()
 await has(a, 'Ran, but nobody said so')
 ok('a save whose answer is lost shows in the end, once', (await names(a)).filter(n => n === 'Ran, but nobody said so').length === 1)
 
+// a note that can't be saved, and then a change from elsewhere
+await a.locator('.open').first().click()
+await a.waitForSelector('textarea')
+await a.route('**/_vein/act', r => r.abort())
+await a.locator('textarea').fill('Typed without a connection')
+await a.locator('.notice:not(:empty)').waitFor()
+await a.waitForTimeout(300)
+const still = await a.locator('textarea').inputValue()
+await post('Meanwhile')
+await a.waitForTimeout(300)
+ok(
+  'what was typed stays when it could not be saved',
+  still === 'Typed without a connection' && (await a.locator('textarea').inputValue()) === still,
+  still,
+)
+await a.unroute('**/_vein/act')
+await a.locator('textarea').press('End')
+await a.locator('textarea').pressSequentially('!')
+await a.waitForTimeout(200)
+await a.reload()
+await a.waitForFunction('window.ready')
+ok('and is saved with the next letter', (await a.locator('textarea').inputValue()) === 'Typed without a connection!')
+await a.goto(u)
+await a.waitForFunction('window.ready')
+await a.waitForTimeout(100)
+
 // leaving a page just as it is removed elsewhere
 await a.locator('.open').last().click()
 await a.waitForSelector('textarea')
