@@ -1,0 +1,4 @@
+{
+  "checks": ["bun tools/check.mjs"],
+  "sandbox": "large"
+}

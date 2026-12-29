@@ -1,6 +1,6 @@
 // Dev mode, on a copy of this repository so the edits it makes stay out of yours.
 import { chromium } from 'playwright'
-import { root } from '../tools/blood.mjs'
+import { root, short } from '../tools/blood.mjs'
 import { as, out } from './lib.mjs'
 import { cpSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 const W = out + '/dev',
@@ -27,7 +27,9 @@ const edit = (f, a, b) => {
   },
   T = 'examples/todo/todo.blood',
   V = 'examples/todoserver/server.blood',
-  secs = t => ((performance.now() - t) / 1000).toFixed(1) + ' s'
+  secs = t => ((performance.now() - t) / 1000).toFixed(1) + ' s',
+  // A build after an edit takes longer where the halves take turns, and on GitHub's shared machines.
+  wait = short || process.env.CI ? 60000 : 20000
 const dev = Bun.spawn(['bun', 'tools/dev.mjs', 'todo', 'todoserver', String(PORT), 'dev.db', 'examples/web'], {
   cwd: W,
   stdout: Bun.file(out + '/dev.log'),
@@ -36,7 +38,7 @@ const dev = Bun.spawn(['bun', 'tools/dev.mjs', 'todo', 'todoserver', String(PORT
 const b = await chromium.launch(),
   p = await b.newPage({ viewport: { width: 560, height: 760 } }),
   errs = []
-p.setDefaultTimeout(20000)
+p.setDefaultTimeout(wait)
 p.on('pageerror', e => errs.push(e.message))
 try {
   for (let i = 0; i < 100; i++)
@@ -48,7 +50,8 @@ try {
     }
   await p.goto(u)
   const t0 = performance.now()
-  await p.waitForFunction('window.ready')
+  // This one covers the first build of both halves, which takes minutes on a small machine.
+  await p.waitForFunction('window.ready', null, { timeout: 600_000 })
   ok('opened while building, shows the app when built (' + secs(t0) + ')', (await p.locator('li').count()) === 4)
   const got = await Promise.all(['dev.db', 'dev.db-wal', 'workspace.blood'].map(f => fetch(u + '_vein/files/' + f).then(r => r.status)))
   ok('the database is not among the files it serves', got.join() === '404,404,404', got)
@@ -121,7 +124,7 @@ try {
   for (;;) {
     const r = await fetch(u + 'todo/1/', { redirect: 'manual' })
     if (r.headers.get('location') === '/?server=new') break
-    if (performance.now() - t > 20000) throw Error('server change never arrived')
+    if (performance.now() - t > wait) throw Error('server change never arrived')
     await Bun.sleep(20)
   }
   ok('server only: live ' + secs(t) + ' after saving', true)

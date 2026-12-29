@@ -4,7 +4,7 @@
 // the old one, and switches over once that answers, so a mistake leaves the last working version up.
 import { watch, mkdirSync, rmSync, copyFileSync, readdirSync } from 'fs'
 import { basename, dirname, join, resolve } from 'path'
-import { command, native, root, wasm as browser } from './blood.mjs'
+import { command, halves, native, root, wasm as browser } from './blood.mjs'
 
 const [app, server, port, database, web] = process.argv.slice(2)
 if (!web) {
@@ -72,7 +72,10 @@ async function start(file) {
 async function make() {
   const from = performance.now(),
     flags = ['--dev']
-  const [w, s] = await Promise.all([browser(app, 'dev-out/app.wasm', { flags }), native(server, 'dev-out/server', { flags })])
+  const [w, s] = await halves(
+    () => browser(app, 'dev-out/app.wasm', { flags }),
+    () => native(server, 'dev-out/server', { flags }),
+  )
   const built = performance.now(),
     took = () => ((performance.now() - from) / 1000).toFixed(1) + ' s'
   if (w.code || s.code) {

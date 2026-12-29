@@ -220,7 +220,9 @@ Then open http://127.0.0.1:3000. Dev mode shows a change when you save the file:
 | `bun run test` | Runs every browser check; first run `bunx playwright install chromium` |
 | `blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/chat examples/chatserver examples/counter` | Runs the Blood tests |
 
-It has been run only on an Apple silicon Mac.
+A build takes about 2.5 GiB when both halves compile together, so on a machine with less than 4 GiB they take turns. `bun test/run.mjs` takes `SKIP=agents.mjs` to leave a check out, and `CHROMIUM` to use a browser you already have.
+
+It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every push to main](.github/workflows/check.yml).
 
 ## What's where
 

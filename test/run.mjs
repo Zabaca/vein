@@ -1,7 +1,8 @@
 // Every browser check. Builds everything it tests first, so no check can run on an old build.
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { availableParallelism } from 'os'
 import { join } from 'path'
-import { native, root, wasm } from '../tools/blood.mjs'
+import { halves, native, root, wasm } from '../tools/blood.mjs'
 import { out } from './lib.mjs'
 
 rmSync(out, { recursive: true, force: true })
@@ -18,17 +19,19 @@ const each = async (...builds) => {
   }
   return { code: 0 }
 }
-const built = await Promise.all([
-  each(
-    () => wasm('todo', 'test-out/static/todo.wasm'),
-    () => wasm('counter', 'test-out/static/counter.wasm'),
-    () => wasm('chat', 'test-out/chat/files/chat.wasm'),
-  ),
-  each(
-    () => native('todoserver', 'test-out/server/todoserver'),
-    () => native('chatserver', 'test-out/chat/chatserver'),
-  ),
-])
+const built = await halves(
+  () =>
+    each(
+      () => wasm('todo', 'test-out/static/todo.wasm'),
+      () => wasm('counter', 'test-out/static/counter.wasm'),
+      () => wasm('chat', 'test-out/chat/files/chat.wasm'),
+    ),
+  () =>
+    each(
+      () => native('todoserver', 'test-out/server/todoserver'),
+      () => native('chatserver', 'test-out/chat/chatserver'),
+    ),
+)
 for (const { code, text } of built)
   if (code) {
     console.error(text)
@@ -58,8 +61,9 @@ writeFileSync(join(still, 'start.js'), start.replace(", live: '/_vein/live'", ''
 
 async function check(...args) {
   const p = Bun.spawn(['bun', ...args], { cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe' })
-  // One that hangs says how far it came.
-  const stop = setTimeout(() => (console.error(args.join(' ') + ' took too long'), p.kill()), 120_000)
+  // One that hangs says how far it came. Dev mode gets longer: it starts with a build of its own.
+  const limit = args[0] === 'dev.mjs' ? 900_000 : 300_000
+  const stop = setTimeout(() => (console.error(args.join(' ') + ' took too long'), p.kill()), limit)
   const text = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text())
   console.log(`\n${args.join(' ')}\n${text.trim()}`)
   clearTimeout(stop)
@@ -80,7 +84,14 @@ const together = [
   ['files.mjs'],
   ['counter.mjs'],
 ]
-for (const code of await Promise.all(together.map(a => check(...a)))) if (code) failed++
+// SKIP names checks to leave out, such as SKIP=agents.mjs.
+const skip = (process.env.SKIP ?? '').split(',')
+// As many at a time as there are processors: with more, their waits run out with nothing wrong.
+const queue = together.filter(a => !skip.includes(a[0]))
+const turn = async () => {
+  for (let next; (next = queue.shift());) if (await check(...next)) failed++
+}
+await Promise.all(Array.from({ length: availableParallelism() }, turn))
 // Alone, so nothing else competes for the processor.
 for (const a of [['app.mjs', 'bench'], ['dev.mjs']]) if (await check(...a)) failed++
 console.log(failed ? `\n${failed} checks failed` : '\nall checks passed')
