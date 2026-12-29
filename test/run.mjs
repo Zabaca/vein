@@ -7,11 +7,27 @@ import { out } from './lib.mjs'
 rmSync(out, { recursive: true, force: true })
 const page = join(out, 'static'),
   server = join(out, 'server'),
-  files = join(server, 'files')
-for (const d of [page, files]) mkdirSync(d, { recursive: true })
+  files = join(server, 'files'),
+  chat = join(out, 'chat')
+for (const d of [page, files, join(chat, 'files')]) mkdirSync(d, { recursive: true })
+// One after the other for each kind: the compiler gives up on a build when enough others start.
+const each = async (...builds) => {
+  for (const build of builds) {
+    const r = await build()
+    if (r.code) return r
+  }
+  return { code: 0 }
+}
 const built = await Promise.all([
-  wasm('todo', 'test-out/static/todo.wasm').then(async r => (r.code ? r : wasm('counter', 'test-out/static/counter.wasm'))),
-  native('todoserver', 'test-out/server/todoserver'),
+  each(
+    () => wasm('todo', 'test-out/static/todo.wasm'),
+    () => wasm('counter', 'test-out/static/counter.wasm'),
+    () => wasm('chat', 'test-out/chat/files/chat.wasm'),
+  ),
+  each(
+    () => native('todoserver', 'test-out/server/todoserver'),
+    () => native('chatserver', 'test-out/chat/chatserver'),
+  ),
 ])
 for (const { code, text } of built)
   if (code) {
@@ -30,7 +46,8 @@ if (!bundle.success) {
 }
 for (const f of ['index.html', 'app.css']) cpSync(join(root, 'examples/web', f), join(page, f))
 for (const f of ['start.js', 'app.css', 'icon.svg']) cpSync(join(root, 'examples/web', f), join(files, f))
-for (const d of [page, files]) cpSync(join(root, 'web/bridge.js'), join(d, 'bridge.js'))
+for (const f of ['start.js', 'app.css', 'icon.svg']) cpSync(join(root, 'examples/chatweb', f), join(chat, 'files', f))
+for (const d of [page, files, join(chat, 'files')]) cpSync(join(root, 'web/bridge.js'), join(d, 'bridge.js'))
 cpSync(join(page, 'todo.wasm'), join(files, 'todo.wasm'))
 // The same app without live updates.
 const still = join(server, 'still')
@@ -58,6 +75,7 @@ const together = [
   ['access.mjs'],
   ['pages.mjs'],
   ['live.mjs'],
+  ['chat.mjs'],
   ['files.mjs'],
   ['counter.mjs'],
 ]

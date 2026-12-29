@@ -1,0 +1,500 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #1a1918);
+  --side: light-dark(#f3f1ee, #131211);
+  --ink: light-dark(#1d1b1a, #efecea);
+  --dim: light-dark(#6b6562, #a39c98);
+  --line: light-dark(#e3dfdb, #353130);
+  --hover: light-dark(#0000000a, #ffffff0d);
+  --red: light-dark(#b3202c, #ff6b72);
+  --on-red: light-dark(#fff, #1d1b1a);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.47 system-ui;
+  overflow-wrap: anywhere;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+a {
+  color: inherit;
+}
+h1,
+h2 {
+  margin: 0;
+  outline: 0;
+  font-size: 16px;
+}
+ul,
+ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 1px;
+}
+.problem {
+  margin: 0;
+  padding: 0 16px 8px;
+  font-size: 13px;
+  color: var(--red);
+}
+.problem:empty {
+  display: none;
+}
+.going {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 9;
+  height: 3px;
+  background: var(--red);
+  transform-origin: left;
+  animation: going 8s 0.15s cubic-bezier(0.1, 0.7, 0.3, 1) both;
+}
+.going[hidden] {
+  display: none;
+}
+@keyframes going {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(0.95);
+  }
+}
+
+.chat {
+  display: grid;
+  grid-template: 100dvh / 250px minmax(0, 1fr);
+}
+.chat.threaded {
+  grid-template-columns: 250px minmax(0, 1fr) minmax(300px, 32%);
+}
+
+aside {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--side);
+  border-right: 1px solid var(--line);
+}
+aside header,
+.room header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 16px;
+  flex: none;
+}
+aside header b {
+  margin-right: auto;
+}
+aside header button {
+  font-size: 13px;
+  padding: 3px 10px;
+  color: var(--dim);
+}
+aside nav {
+  overflow: auto;
+  flex: 1;
+  padding: 0 8px 16px;
+}
+aside h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 0 4px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dim);
+}
+aside h2 button {
+  border: 0;
+  padding: 0 8px;
+  font-size: 18px;
+  line-height: 24px;
+}
+aside li a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--dim);
+}
+aside li a:hover {
+  background: var(--hover);
+}
+aside li a[aria-current] {
+  background: var(--red);
+  color: var(--on-red);
+}
+aside .unread {
+  color: var(--ink);
+  font-weight: 650;
+}
+aside .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hash {
+  width: 20px;
+  text-align: center;
+}
+.badge {
+  background: var(--red);
+  color: var(--on-red);
+  border-radius: 99px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.new input {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.face {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: hsl(calc(var(--n, 0) * 30) 45% 42%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 650;
+}
+.f1 {
+  --n: 1;
+}
+.f2 {
+  --n: 7;
+}
+.f3 {
+  --n: 4;
+}
+.f4 {
+  --n: 9;
+}
+.f5 {
+  --n: 11;
+}
+.f6 {
+  --n: 5;
+}
+.f7 {
+  --n: 0;
+}
+.f8 {
+  --n: 8;
+}
+.f9 {
+  --n: 3;
+}
+.f10 {
+  --n: 10;
+}
+.f11 {
+  --n: 6;
+}
+.f0 {
+  --n: 2;
+}
+
+.room {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.room header {
+  border-bottom: 1px solid var(--line);
+}
+.room h1,
+.room h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread {
+  border-left: 1px solid var(--line);
+}
+.back {
+  display: none;
+}
+.back,
+.close {
+  padding: 4px 10px;
+  margin: 0 -10px;
+  font-size: 22px;
+  line-height: 1;
+  text-decoration: none;
+  color: var(--dim);
+}
+/* Laid out from the bottom up, so that it opens at the newest message and stays there as more arrive. */
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column-reverse;
+  padding: 12px 0;
+}
+.thread .scroll > div {
+  margin-bottom: auto;
+}
+.empty,
+.older {
+  display: block;
+  margin: 0;
+  padding: 12px 16px;
+  color: var(--dim);
+  text-align: center;
+}
+.home .empty,
+.room > .empty {
+  margin: auto;
+}
+
+.day {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dim);
+}
+.day::before,
+.day::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.post {
+  position: relative;
+  display: flex;
+  gap: 10px;
+  padding: 6px 16px 2px;
+}
+.post:hover {
+  background: var(--hover);
+}
+.post .face {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  font-size: 16px;
+  margin-top: 3px;
+}
+.said {
+  flex: 1;
+  min-width: 0;
+}
+.said time {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.joined .post {
+  padding: 1px 16px 1px 62px;
+}
+.joined time {
+  position: absolute;
+  left: 0;
+  width: 56px;
+  margin: 0;
+  text-align: right;
+  line-height: 22px;
+  font-size: 11px;
+  opacity: 0;
+}
+.joined .post:hover time {
+  opacity: 1;
+}
+.sending .text {
+  opacity: 0.55;
+}
+.chip {
+  display: inline-block;
+  margin: 2px 0 4px;
+  padding: 1px 10px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  font-size: 13px;
+  text-decoration: none;
+  color: var(--dim);
+}
+.chip:hover {
+  border-color: currentColor;
+}
+.chip.fresh {
+  color: var(--red);
+  border-color: currentColor;
+  font-weight: 650;
+}
+.start {
+  position: absolute;
+  top: -10px;
+  right: 16px;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 13px;
+  text-decoration: none;
+  opacity: 0;
+}
+.post:hover .start,
+.start:focus-visible {
+  opacity: 1;
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 4px 16px 16px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.composer:focus-within {
+  border-color: var(--dim);
+}
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  max-height: 40dvh;
+  padding: 6px 8px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  resize: none;
+  field-sizing: content;
+}
+.composer button,
+.door button {
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--on-red);
+}
+.composer button:disabled {
+  background: transparent;
+  border-color: transparent;
+  color: var(--dim);
+  cursor: default;
+}
+
+.door {
+  width: min(360px, 100% - 32px);
+  margin: 14vh auto 0;
+}
+.door h1 {
+  font-size: 24px;
+}
+.door p {
+  color: var(--dim);
+  margin: 6px 0 20px;
+}
+.door label {
+  display: block;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.door input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 16px;
+}
+.door button {
+  width: 100%;
+  padding: 9px;
+}
+.door .problem {
+  padding: 0;
+  margin: 12px 0 0;
+  color: var(--red);
+}
+
+/* No pointer to hover with: the way into a thread is always there. */
+@media (hover: none) {
+  .start {
+    position: static;
+    align-self: center;
+    opacity: 1;
+    border: 0;
+    color: var(--dim);
+  }
+}
+/* One thing at a time on a phone. */
+@media (max-width: 760px) {
+  .chat,
+  .chat.threaded {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chat:not(.home) aside,
+  .home .room,
+  .threaded .room:not(.thread) {
+    display: none;
+  }
+  .back {
+    display: block;
+  }
+  .close {
+    display: none;
+  }
+  .thread {
+    border: 0;
+  }
+  aside li a {
+    min-height: 42px;
+  }
+  .composer textarea {
+    font-size: 16px;
+  }
+}

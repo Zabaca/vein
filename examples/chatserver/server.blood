@@ -1,0 +1,354 @@
+/// The chat's server: who is who, where messages live, and which open pages hear of a change.
+namespace chatserver
+
+@derive(sql.Row)
+struct Person { id: i64, name: str, salt: str, hash: str }
+
+@derive(sql.Row)
+struct EntryRow { id: i64, name: str, unread: i64 }
+
+@derive(sql.Row)
+struct PostRow { id: i64, who: i64, name: str, text: str, at: i64, replies: i64, fresh: bool }
+
+@derive(sql.Row)
+struct Number { n: i64 }
+
+const MIGRATIONS: [sql.Migration; 1] = [
+    sql.Migration { version: 1, name: "chat", up: """
+        CREATE TABLE people(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL);
+        CREATE TABLE sessions(key TEXT PRIMARY KEY, person INTEGER NOT NULL, until INTEGER NOT NULL);
+        CREATE TABLE rooms(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL COLLATE NOCASE, a INTEGER NOT NULL DEFAULT 0, b INTEGER NOT NULL DEFAULT 0, UNIQUE(name, a, b));
+        CREATE TABLE posts(id INTEGER PRIMARY KEY AUTOINCREMENT, room INTEGER NOT NULL, root INTEGER NOT NULL DEFAULT 0, who INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX posts_by_room ON posts(room, root, id);
+        CREATE INDEX posts_by_root ON posts(root, id);
+        CREATE TABLE seen(person INTEGER NOT NULL, room INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY(person, room));
+        CREATE TABLE follows(person INTEGER NOT NULL, root INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY(person, root));
+        CREATE TABLE drafts(person INTEGER NOT NULL, place TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(person, place));
+        INSERT INTO rooms(name) VALUES('general'), ('random');
+        """ },
+]
+// `rooms`: a channel has a name; direct messages have the two people instead, the lower id in `a`.
+// `posts.root`: the message a reply is about, or 0. `seen` and `follows`: the last message that was on a person's screen,
+// in a room and in a thread they are part of.
+
+fn first(rows: Vec<Number>) -> i64 { if rows.is_empty() { 0 } else { rows[0].n } }
+
+fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+// Who is asking.
+
+const COOKIE: str = "chat_session"
+const MONTH: i64 = 30 * 86_400
+
+/// What the database keeps of a session's key, so that a copy of it lets nobody in.
+fn key_of(secret: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(secret))
+    let digest = h.finish()
+    let out = ""
+    std.enc.push_hex(mut out, digest, 32)
+    out
+}
+
+fn random_text() -> str needs { std.sys.Random } fails { vein.Failed } {
+    let bytes = std.sys.Random.bytes(16) catch { _ => fail vein.Failed {} }
+    let out = ""
+    std.enc.push_hex(mut out, bytes, 16)
+    out
+}
+
+/// Slow on purpose, so that a stolen database doesn't give the passwords away.
+fn hashed(password: str, salt: str) -> str fails { vein.Failed } {
+    let bytes = std.crypto.argon2id(std.bytes.of_str(password), std.bytes.of_str(salt), 19_456, 2, 1, 32) catch { _ => fail vein.Failed {} }
+    let out = ""
+    std.enc.push_hex(mut out, bytes, 32)
+    out
+}
+
+/// The id of who is signed in, or 0.
+fn who(visit: vein.Visit) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let secret = visit.cookie(COOKIE) ?? return 0
+    first(sql"SELECT person AS n FROM sessions WHERE key = ${key_of(secret)} AND until > ${seconds()}".query_as<Number>()?)
+}
+
+/// Control characters, spaces without width, and the ones that turn text around: with those, one name could pass for another.
+fn hidden(c: u64) -> bool {
+    c < 32 || (c >= 127 && c < 160) || c == 173 || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF
+}
+
+/// A name as it is kept: without space around it, and with nothing invisible in it.
+fn clean(name: str) -> Option<str> {
+    let name = name.trim()
+    let count = 0u64
+    for c in name.chars() {
+        if hidden(c.to_u64()) { return .None }
+        count += 1
+    }
+    if count == 0 || count > 30 { .None } else { .Some(name) }
+}
+
+// Where they are.
+
+/// The room of a page: its id, or 0 for direct messages nobody has sent yet, and its name. None when there is no such room.
+fn room_of(me: i64, direct: bool, id: i64) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
+    if !direct {
+        let rows = sql"SELECT id, name, 0 AS unread FROM rooms WHERE id = $id AND a = 0".query_as<EntryRow>()?
+        return if rows.is_empty() { .None } else { .Some((id, rows[0].name.clone())) }
+    }
+    let rows = sql"SELECT id, name, 0 AS unread FROM people WHERE id = $id".query_as<EntryRow>()?
+    if rows.is_empty() { return .None }
+    let (a, b) = pair(me, id)
+    .Some((first(sql"SELECT id AS n FROM rooms WHERE a = $a AND b = $b".query_as<Number>()?), rows[0].name.clone()))
+}
+
+fn pair(x: i64, y: i64) -> (i64, i64) { if x < y { (x, y) } else { (y, x) } }
+
+/// Whether `root` is a message in `room` that can have a thread.
+fn is_root(room: i64, root: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    first(sql"SELECT count(*) AS n FROM posts WHERE id = $root AND room = $room AND root = 0".query_as<Number>()?) == 1
+}
+
+fn draft(me: i64, place: str) -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT 0 AS id, text AS name, 0 AS unread FROM drafts WHERE person = $me AND place = $place".query_as<EntryRow>()?
+    if rows.is_empty() { "" } else { rows[0].name.clone() }
+}
+
+fn post(r: PostRow) -> chat.Post { chat.Post { id: r.id, who: r.who, name: r.name.clone(), text: r.text.clone(), at: r.at, replies: r.replies, fresh: r.fresh } }
+
+fn entries(rows: Vec<EntryRow>) -> Vec<chat.Entry> { rows.map { r => chat.Entry { id: r.id, name: r.name.clone(), unread: r.unread } } }
+
+/// Notes that what a page is about to show has been seen.
+fn mark_seen(me: i64, room: i64, thread: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    if room == 0 { return }
+    let last = first(sql"SELECT coalesce(max(id), 0) AS n FROM posts WHERE room = $room AND root = 0".query_as<Number>()?)
+    if last > first(sql"SELECT upto AS n FROM seen WHERE person = $me AND room = $room".query_as<Number>()?) {
+        let _ = sql"INSERT INTO seen(person, room, upto) VALUES($me, $room, $last) ON CONFLICT(person, room) DO UPDATE SET upto = excluded.upto".exec()?
+    }
+    if thread is .Some(root) {
+        let _ = sql"UPDATE follows SET upto = (SELECT max(id) FROM posts WHERE root = $root) WHERE person = $me AND root = $root AND upto < (SELECT max(id) FROM posts WHERE root = $root)".exec()?
+    }
+}
+
+/// What one page shows, for the person `me`.
+fn load(me: i64, page: chat.Page, shown: u64) -> Option<chat.Model> needs { sql.Db } fails { sql.Error } {
+    let m = chat.Model { page: page.clone(), shown }
+    if page is .Room { direct, id, thread } {
+        let (room, name) = room_of(me, direct, id)? ?? return .None
+        mark_seen(me, room, thread)?
+        m.room = name
+        let most = shown.to_i64() + 1
+        let rows = sql"""
+            SELECT p.id AS id, p.who AS who, n.name AS name, p.text AS text, p.at AS at,
+                (SELECT count(*) FROM posts c WHERE c.root = p.id) AS replies,
+                EXISTS(SELECT 1 FROM follows f JOIN posts c ON c.root = f.root AND c.id > f.upto AND c.who <> $me WHERE f.person = $me AND f.root = p.id) AS fresh
+            FROM posts p JOIN people n ON n.id = p.who WHERE p.room = $room AND p.root = 0 ORDER BY p.id DESC LIMIT $most
+            """.query_as<PostRow>()?
+        m.older = rows.len() > shown
+        let count = if m.older { shown } else { rows.len() }
+        for i in 0..count { m.posts.push(post(rows[count - 1 - i])) }
+        let at = chat.base(page)
+        m.draft = draft(me, at)?
+        if thread is .Some(root) {
+            if !is_root(room, root)? { return .None }
+            let rows = sql"""
+                SELECT p.id AS id, p.who AS who, n.name AS name, p.text AS text, p.at AS at, 0 AS replies, 0 AS fresh
+                FROM posts p JOIN people n ON n.id = p.who WHERE p.id = $root OR p.root = $root ORDER BY p.id
+                """.query_as<PostRow>()?
+            m.thread = rows.map { r => post(r) }
+            m.reply_draft = draft(me, "$at/t/$root")?
+        }
+    }
+    // `seen` is joined because the database can't look it up from inside the count.
+    let rows = sql"""
+        SELECT r.id AS id, r.name AS name,
+            (SELECT count(*) FROM posts p WHERE p.room = r.id AND p.root = 0 AND p.who <> $me AND p.id > coalesce(s.upto, 0))
+            + (SELECT count(*) FROM follows f JOIN posts t ON t.id = f.root AND t.room = r.id JOIN posts p ON p.root = f.root AND p.id > f.upto AND p.who <> $me WHERE f.person = $me) AS unread
+        FROM rooms r LEFT JOIN seen s ON s.room = r.id AND s.person = $me WHERE r.a = 0 ORDER BY r.name
+        """.query_as<EntryRow>()?
+    m.channels = entries(rows)
+    let rows = sql"""
+        SELECT n.id AS id, n.name AS name,
+            (SELECT count(*) FROM posts p WHERE p.room = r.id AND p.root = 0 AND p.who <> $me AND p.id > coalesce(s.upto, 0))
+            + (SELECT count(*) FROM follows f JOIN posts t ON t.id = f.root AND t.room = r.id JOIN posts p ON p.root = f.root AND p.id > f.upto AND p.who <> $me WHERE f.person = $me) AS unread
+        FROM people n LEFT JOIN rooms r ON r.a = min(n.id, $me) AND r.b = max(n.id, $me) LEFT JOIN seen s ON s.room = r.id AND s.person = $me ORDER BY n.id = $me, n.name
+        """.query_as<EntryRow>()?
+    m.people = entries(rows)
+    for e in m.people { if e.id == me { m.me = e.clone() } }
+    m.me.unread = 0
+    m.next_id = first(sql"SELECT coalesce(max(id), 0) + 1 AS n FROM posts".query_as<Number>()?)
+    .Some(move m)
+}
+
+// What they say.
+
+/// Runs one message, and answers which open pages it concerns. None when the person can't do that there.
+fn change(me: i64, page: chat.Page, msg: chat.Msg, value: str) -> Option<Vec<str>> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let .Room { direct, id, thread } = page else { return .None }
+    let (room, _) = room_of(me, direct, id)? ?? return .None
+    let base = chat.base(page)
+    let in_thread = msg is .Reply || msg is .ReplyDraft
+    let root = if in_thread { thread ?? return .None } else { 0 }
+    if in_thread && !is_root(room, root)? { return .None }
+    let place = if in_thread { "$base/t/$root" } else { base.clone() }
+    if msg is .Draft || msg is .ReplyDraft {
+        if value.len() > LONGEST { return .None }
+        let _ = if value.is_empty() { sql"DELETE FROM drafts WHERE person = $me AND place = $place".exec()? }
+            else { sql"INSERT INTO drafts(person, place, text) VALUES($me, $place, $value) ON CONFLICT(person, place) DO UPDATE SET text = excluded.text".exec()? }
+        return .Some([])
+    }
+    if !(msg is .Send || msg is .Reply) { return .None }
+    let text = value.trim()
+    if text.len() > LONGEST { return .None }
+    if text.is_empty() { return .Some([]) }
+    let (a, b) = pair(me, id)
+    let room = if room != 0 { room } else {
+        let _ = sql"INSERT INTO rooms(name, a, b) VALUES('', $a, $b)".exec()?
+        first(sql"SELECT id AS n FROM rooms WHERE a = $a AND b = $b".query_as<Number>()?)
+    }
+    let _ = sql"INSERT INTO posts(room, root, who, text, at) VALUES($room, $root, $me, $text, ${seconds()})".exec()?
+    let _ = sql"DELETE FROM drafts WHERE person = $me AND place = $place".exec()?
+    if in_thread {
+        // Who wrote the first message, who replies, and both people in direct messages are told of replies.
+        let _ = sql"INSERT INTO follows(person, root, upto) SELECT who, id, id FROM posts WHERE id = $root ON CONFLICT DO NOTHING".exec()?
+        if direct { let _ = sql"INSERT INTO follows(person, root, upto) VALUES($id, $root, $root) ON CONFLICT DO NOTHING".exec()? }
+        let _ = sql"INSERT INTO follows(person, root, upto) SELECT $me, $root, max(id) FROM posts WHERE root = $root ON CONFLICT(person, root) DO UPDATE SET upto = excluded.upto".exec()?
+    }
+    if direct { return .Some(["person $a", "person $b"]) }
+    if !in_thread { return .Some(["all"]) }
+    let told: Vec<str> = ["channel $room"]
+    for f in sql"SELECT person AS n FROM follows WHERE root = $root".query_as<Number>()? { told.push("person ${f.n}") }
+    .Some(move told)
+}
+
+/// In bytes. The box in the page stops at 4,000 characters.
+const LONGEST: u64 = 16_000
+
+/// The app's server functions.
+pub layer Live(): chat.Api needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    fn join(mut visit: vein.Visit, name: str, password: str) fails { chat.WrongPassword, chat.ShortPassword, chat.BadName, vein.Failed } {
+        visit.unchanged()
+        let name = clean(name) ?? fail chat.BadName {}
+        if password.len() > 1000 { fail chat.WrongPassword {} }
+        let found = sql"SELECT id, name, salt, hash FROM people WHERE name = $name".query_as<Person>() catch { _ => fail vein.Failed {} }
+        let id = if !found.is_empty() {
+            let p = found[0]
+            if !std.crypto.ct_eq(std.bytes.of_str(hashed(password, p.salt)?), std.bytes.of_str(p.hash)) { fail chat.WrongPassword {} }
+            p.id
+        } else {
+            if password.len() < chat.SHORTEST_PASSWORD { fail chat.ShortPassword {} }
+            let salt = random_text()?
+            let hash = hashed(password, salt)?
+            let id = sql.tx_write(|mut tx: sql.Tx| -> i64 { provide { sql.InTx(tx.id()) } { enroll(name, salt, hash)? } }) catch { _ => fail vein.Failed {} }
+            visit.changed("all")
+            id
+        }
+        let secret = random_text()?
+        let now = seconds()
+        let _ = sql"DELETE FROM sessions WHERE until <= $now".exec() catch { _ => fail vein.Failed {} }
+        let _ = sql"INSERT INTO sessions(key, person, until) VALUES(${key_of(secret)}, $id, ${now + MONTH})".exec() catch { _ => fail vein.Failed {} }
+        visit.set_cookie(COOKIE, secret, .Some(MONTH.to_u64()))
+        visit.redirect(if visit.path == "/" { "/c/1" } else { visit.path })
+    }
+
+    fn leave(mut visit: vein.Visit) fails { vein.Failed } {
+        visit.unchanged()
+        if visit.cookie(COOKIE) is .Some(secret) {
+            let _ = sql"DELETE FROM sessions WHERE key = ${key_of(secret)}".exec() catch { _ => fail vein.Failed {} }
+        }
+        visit.clear_cookie(COOKIE)
+        visit.redirect("/")
+    }
+
+    fn new_channel(mut visit: vein.Visit, name: str) fails { chat.NameTaken, chat.BadName, vein.Failed } {
+        visit.unchanged()
+        let me = who(visit) catch { _ => fail vein.Failed {} }
+        if me == 0 { fail vein.Failed {} }
+        let name = clean(name) ?? fail chat.BadName {}
+        let name = name.lower().replace(" ", "-")
+        let taken = sql"SELECT id AS n FROM rooms WHERE a = 0 AND name = $name".query_as<Number>() catch { _ => fail vein.Failed {} }
+        if !taken.is_empty() { fail chat.NameTaken {} }
+        let _ = sql"INSERT INTO rooms(name) VALUES($name)".exec() catch { _ => fail vein.Failed {} }
+        let made = sql"SELECT id AS n FROM rooms WHERE a = 0 AND name = $name".query_as<Number>() catch { _ => fail vein.Failed {} }
+        visit.changed("all")
+        visit.redirect("/c/${first(made)}")
+    }
+}
+
+/// A new person has nothing unread: what was said before them isn't news.
+fn enroll(name: str, salt: str, hash: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO people(name, salt, hash) VALUES($name, $salt, $hash)".exec()?
+    let id = first(sql"SELECT id AS n FROM people WHERE name = $name".query_as<Number>()?)
+    let _ = sql"INSERT INTO seen(person, room, upto) SELECT $id, room, max(id) FROM posts WHERE room IN (SELECT id FROM rooms WHERE a = 0) AND root = 0 GROUP BY room".exec()?
+    id
+}
+
+pub layer Chat(): vein.server.Backend needs { sql.Db, chat.Api, std.sys.Clock } {
+    fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
+        let .Some(page) = chat.route(visit.path) else { return .None }
+        let me = who(visit) catch { _ => fail vein.Failed {} }
+        // Someone who isn't signed in gets the door, at any address, and goes on from there to where they were headed.
+        if me == 0 { return .Some(vein.server.drawn<chat.Model, chat.Msg, chat.Api.Reply>(visit, chat.Model {})) }
+        let shown = std.num.parse_u64(visit.param("show") ?? "") ?? chat.SHOWN
+        let shown = if shown < chat.SHOWN { chat.SHOWN } else if shown > 5000 { 5000 } else { shown }
+        let found = load(me, page, shown) catch { _ => fail vein.Failed {} }
+        let .Some(m) = found else { return .None }
+        // The browser's clock; its own script puts it in this cookie.
+        let zone = std.num.parse_i64(visit.cookie("zone") ?? "") ?? 0
+        m.zone = if zone < -840 || zone > 840 { 0 } else { zone }
+        m.today = (seconds() + m.zone * 60) / 86_400
+        visit.watch("all")
+        visit.watch("person $me")
+        if page is .Room { direct: false, id, .. } { visit.watch("channel $id") }
+        .Some(vein.server.drawn<chat.Model, chat.Msg, chat.Api.Reply>(visit, m))
+    }
+
+    fn document(visit: vein.Visit, d: vein.server.Drawn) -> html.Html {
+        html"""
+        <!doctype html>
+        <html lang="en"><head>${vein.server.head(d)}<link rel="icon" href="/_vein/files/icon.svg"></head>
+        <body>${vein.server.app(d)}</body></html>
+        """
+    }
+
+    fn problem(visit: vein.Visit, status: u16) -> vein.server.Drawn {
+        let (title, why) = if status == 404 { ("Nothing here", "There is no such channel, person or message.") } else { ("That didn't load", "Try again in a moment.") }
+        let body = html"""
+        <section class="door"><h1>$title</h1><p>$why</p><p><a href="/">Back to the chat</a></p></section>
+        """
+        vein.server.Drawn { title: title.clone(), body: move body }
+    }
+
+    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } {
+        let m = vein.server.message<chat.Msg>(msg)?
+        let page = chat.route(visit.path) ?? fail vein.server.Refused {}
+        let me = who(visit) catch { _ => fail vein.Failed {} }
+        if me == 0 { fail vein.server.Refused {} }
+        let told = sql.tx_write(|mut tx: sql.Tx| -> Option<Vec<str>> { provide { sql.InTx(tx.id()) } { change(me, page, m, value)? } }) catch { _ => fail vein.Failed {} }
+        let .Some(names) = told else { fail vein.server.Refused {} }
+        // Only those it concerns: a page also watches for changes that this isn't.
+        visit.unchanged()
+        for n in names { visit.changed(n) }
+    }
+
+    fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch } { chat.Api.Wire.serve(call, mut visit)? }
+}
+
+/// `chatserver <port or address:port> <database file> <folder of browser files> [<site> ...]`
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 { std.sys.Stdio.eprintln("usage: chatserver [ADDRESS:]PORT DATABASE FILES [https://SITE ...]"); return 2 }
+        let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sites: args[3..args.len()].to_vec() }
+        provide { sql.sqlite.Open(args[1], .{}), vein.server.Uploads.None } {
+            let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
+            provide { Live(), Chat() } {
+                std.sys.Stdio.eprintln("listening on ${settings.listen}")
+                vein.server.serve(settings) catch {
+                    vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
+                    e => fail e
+                }
+            }
+        }
+        0
+    }
+}

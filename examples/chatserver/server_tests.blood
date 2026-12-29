@@ -1,0 +1,174 @@
+namespace chatserver
+
+/// Someone with an account, without the slow part.
+fn person(name: str) -> i64 needs { sql.Db } fails { sql.Error } { enroll(name, "", "")? }
+
+fn at(path: str) -> chat.Page { chat.route(path) ?? chat.Page.Home }
+
+fn does(me: i64, path: str, msg: chat.Msg, value: str) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    match change(me, at(path), msg, value)? {
+        .Some(names) => std.text.join(names, ", ")
+        .None => "refused"
+    }
+}
+
+fn said(p: chat.Post) -> str { "${p.name}: ${p.text}${if p.replies > 0 { " (${p.replies}${if p.fresh { " new" } else { "" }})" } else { "" }}" }
+
+/// What the page shows: the messages, then the thread.
+fn sees(me: i64, path: str) -> str needs { sql.Db } fails { sql.Error } {
+    let m = load(me, at(path), chat.SHOWN)? ?? return "none"
+    let out: Vec<str> = m.posts.map { p => said(p) }
+    if !m.thread.is_empty() {
+        out.push("|")
+        for p in m.thread { out.push(said(p)) }
+    }
+    std.text.join(out, " ")
+}
+
+/// Everything unread, from a page that marks nothing as seen.
+fn unread(me: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let m = load(me, chat.Page.Home, chat.SHOWN)? ?? return "none"
+    let out: Vec<str> = []
+    for e in m.channels { if e.unread > 0 { out.push("#${e.name} ${e.unread}") } }
+    for e in m.people { if e.unread > 0 { out.push("${e.name} ${e.unread}") } }
+    std.text.join(out, ", ")
+}
+
+test "messages, threads and what is unread" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
+        let (ann, bob, cy) = (person("Ann")?, person("Bob")?, person("Cy")?)
+        assert does(ann, "/c/1", chat.Msg.Send, " hi ")? == "all"
+        assert does(ann, "/c/1", chat.Msg.Send, "  ")? == ""
+        assert unread(ann)? == "" && unread(bob)? == "#general 1"
+        assert sees(bob, "/c/1")? == "Ann: hi" && unread(bob)? == ""
+        assert unread(cy)? == "#general 1"
+
+        // Only those in a thread hear of its replies.
+        assert does(bob, "/c/1/t/1", chat.Msg.Reply, "hello")? == "channel 1, person $ann, person $bob"
+        assert unread(ann)? == "#general 1" && unread(bob)? == "" && unread(cy)? == "#general 1"
+        assert sees(cy, "/c/1")? == "Ann: hi (1)" && unread(cy)? == ""
+        assert sees(ann, "/c/1")? == "Ann: hi (1 new)" && unread(ann)? == "#general 1"
+        assert sees(ann, "/c/1/t/1")? == "Ann: hi (1) | Ann: hi Bob: hello" && unread(ann)? == ""
+
+        // A new person starts with nothing unread, and a new channel with all of it.
+        let dee = person("Dee")?
+        assert unread(dee)? == ""
+    }
+}
+
+test "direct messages are for the two of them" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
+        let (ann, bob, cy) = (person("Ann")?, person("Bob")?, person("Cy")?)
+        assert sees(ann, "/dm/$bob")? == ""
+        assert does(bob, "/dm/$ann", chat.Msg.Send, "secret")? == "person $ann, person $bob"
+        assert unread(ann)? == "Bob 1" && unread(cy)? == ""
+        assert sees(ann, "/dm/$bob")? == "Bob: secret" && sees(bob, "/dm/$ann")? == "Bob: secret"
+        assert sees(cy, "/dm/$bob")? == "" && sees(cy, "/dm/$ann")? == ""
+
+        // The room behind it (3) and the message (1) can't be had by another way in.
+        assert sees(cy, "/c/3")? == "none" && does(cy, "/c/3", chat.Msg.Send, "x")? == "refused"
+        assert sees(cy, "/c/1/t/1")? == "none" && does(cy, "/c/1/t/1", chat.Msg.Reply, "x")? == "refused"
+        assert sees(cy, "/dm/$bob/t/1")? == "none" && does(cy, "/dm/$ann/t/1", chat.Msg.Reply, "x")? == "refused"
+
+        // Both hear of a reply, also the one who hasn't said anything in the thread.
+        assert does(bob, "/dm/$ann/t/1", chat.Msg.Reply, "still there?")? == "person $ann, person $bob"
+        assert unread(ann)? == "Bob 1"
+        assert sees(ann, "/dm/$bob/t/1")? == "Bob: secret (1) | Bob: secret Bob: still there?" && unread(ann)? == ""
+
+        // Notes to oneself.
+        assert does(cy, "/dm/$cy", chat.Msg.Send, "milk")? == "person $cy, person $cy"
+        assert sees(cy, "/dm/$cy")? == "Cy: milk" && sees(ann, "/dm/$cy")? == ""
+    }
+}
+
+test "what is typed is kept, per person and place, until it is sent" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
+        let (ann, bob) = (person("Ann")?, person("Bob")?)
+        assert does(ann, "/c/1", chat.Msg.Send, "hi")? == "all"
+        assert does(ann, "/c/1", chat.Msg.Draft, "half")? == "" && does(ann, "/c/1/t/1", chat.Msg.ReplyDraft, "a re")? == ""
+        let m = load(ann, at("/c/1/t/1"), chat.SHOWN)? ?? chat.Model {}
+        assert m.draft == "half" && m.reply_draft == "a re"
+        let other = load(bob, at("/c/1/t/1"), chat.SHOWN)? ?? chat.Model {}
+        assert other.draft == "" && other.reply_draft == ""
+        let _ = does(ann, "/c/1/t/1", chat.Msg.Reply, "a reply")?
+        let m = load(ann, at("/c/1/t/1"), chat.SHOWN)? ?? chat.Model {}
+        assert m.draft == "half" && m.reply_draft == ""
+        let _ = does(ann, "/c/1", chat.Msg.Draft, "")?
+        assert (load(ann, at("/c/1"), chat.SHOWN)? ?? chat.Model {}).draft == ""
+
+        assert does(ann, "/c/9", chat.Msg.Send, "x")? == "refused" && does(ann, "/", chat.Msg.Send, "x")? == "refused"
+        assert does(ann, "/c/1", chat.Msg.Reply, "x")? == "refused" && does(ann, "/c/1/t/2", chat.Msg.Reply, "x")? == "refused"
+        assert does(ann, "/c/1", chat.Msg.Leave, "")? == "refused"
+        assert does(ann, "/c/1", chat.Msg.Send, "x".repeat(LONGEST + 1))? == "refused"
+    }
+}
+
+test "a room opens with its newest messages" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
+        let ann = person("Ann")?
+        for i in 1..=150 { let _ = does(ann, "/c/2", chat.Msg.Send, "m$i")? }
+        let m = load(ann, at("/c/2"), 100)? ?? chat.Model {}
+        assert m.older && m.posts.len() == 100 && m.posts[0].text == "m51" && m.posts[99].text == "m150"
+        let m = load(ann, at("/c/2"), 200)? ?? chat.Model {}
+        assert !m.older && m.posts.len() == 150 && m.posts[0].text == "m1"
+    }
+}
+
+/// Runs a server function as whoever `visit` is.
+fn asks(mut visit: vein.Visit, op: str, args: Vec<str>) -> str needs { vein.server.Backend } fails { vein.Mismatch } {
+    visit.to = .None
+    let a = vein.server.Backend.call(mut visit, vein.Call { op: op.clone(), args: args.map { a => std.json.encode(a) } })?
+    "${a.kind} ${visit.to ?? "stays"}"
+}
+
+fn shows(mut visit: vein.Visit, path: str) -> str needs { vein.server.Backend } fails { vein.Failed } {
+    visit.path = path.clone()
+    visit.watching = []
+    match vein.server.Backend.page(mut visit)? {
+        .Some(d) => "${d.title} [${std.text.join(visit.watching, ", ")}]"
+        .None => "none"
+    }
+}
+
+test "accounts, sessions and channels" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
+        provide { Live() } { provide { Chat() } {
+            let ann = vein.Visit { path: "/c/2" }
+            assert shows(mut ann, "/c/2")? == "Vein chat []"
+            assert asks(mut ann, "join", ["Ann", "short"])? == "ShortPassword stays"
+            assert asks(mut ann, "join", [" ", "long enough"])? == "BadName stays"
+            assert asks(mut ann, "join", ["An\u{202E}n", "long enough"])? == "BadName stays"
+            assert ann.cookie(COOKIE) is .None
+            // Back to where they were headed.
+            assert asks(mut ann, "join", [" Ann ", "long enough"])? == "ok /c/2"
+            assert ann.changes == ["all"]
+            assert shows(mut ann, "/c/2")? == "#random [all, person 1, channel 2]"
+            assert shows(mut ann, "/dm/1")? == "Ann [all, person 1]"
+
+            let other = vein.Visit { path: "/" }
+            assert asks(mut other, "join", ["ann", "long enougH"])? == "WrongPassword stays"
+            assert asks(mut other, "new_channel", ["x"])? == "Failed stays"
+            assert asks(mut other, "join", ["ann", "long enough"])? == "ok /c/1"
+            assert other.changes.is_empty() && other.cookie(COOKIE) != ann.cookie(COOKIE)
+
+            assert asks(mut ann, "new_channel", ["Big Plans"])? == "ok /c/3"
+            assert asks(mut ann, "new_channel", ["big-plans"])? == "NameTaken stays"
+            assert shows(mut ann, "/c/3")? == "#big-plans [all, person 1, channel 3]"
+
+            // Leaving ends this session, for whoever has its key, and no other.
+            let copy = ann.clone()
+            assert asks(mut ann, "leave", [])? == "ok /"
+            assert shows(mut copy, "/c/1")? == "Vein chat []"
+            assert shows(mut other, "/c/1")? == "#general [all, person 1, channel 1]"
+            assert shows(mut other, "/nope")? == "none"
+
+            let _ = sql"UPDATE sessions SET until = 1".exec()?
+            assert shows(mut other, "/c/1")? == "Vein chat []"
+        } }
+    }
+}

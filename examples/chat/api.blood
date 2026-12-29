@@ -1,0 +1,29 @@
+/// What only the server can do. The browser asks with `Api.Ask`, and `reply` in `chat.blood` takes the answer.
+namespace chat
+
+/// Someone has this name, and the password isn't theirs.
+@derive(std.Json)
+pub struct WrongPassword {}
+
+@derive(std.Json)
+pub struct ShortPassword {}
+
+/// Empty, too long, or with characters nobody can see.
+@derive(std.Json)
+pub struct BadName {}
+
+@derive(std.Json)
+pub struct NameTaken {}
+
+pub const SHORTEST_PASSWORD: u64 = 8
+
+@derive(vein.Remote)
+pub service Api {
+    /// Signs in, and makes the account when nobody has that name yet.
+    fn join(mut visit: vein.Visit, name: str, password: str) fails { WrongPassword, ShortPassword, BadName, vein.Failed }
+
+    fn leave(mut visit: vein.Visit) fails { vein.Failed }
+
+    /// Makes a channel that everyone sees, and goes there.
+    fn new_channel(mut visit: vein.Visit, name: str) fails { NameTaken, BadName, vein.Failed }
+}

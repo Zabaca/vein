@@ -1,0 +1,76 @@
+namespace chat
+
+test "addresses" {
+    assert route("/") == .Some(Page.Home)
+    assert route("/c/5") == .Some(Page.Room { direct: false, id: 5, thread: .None })
+    assert route("/dm/7/t/12") == .Some(Page.Room { direct: true, id: 7, thread: .Some(12) })
+    for bad in ["", "/c", "/c/", "/c/0", "/c/-1", "/c/05", "/c/x", "/x/5", "/c/5/", "/c/5/t", "/c/5/t/x", "/c/5/x/1", "/c/5/t/1/2", "x/c/5"] {
+        assert route(bad) is .None
+    }
+}
+
+fn drawn(text: str) -> str {
+    let out = ""
+    for h in rich(text) { out.push(html.Html.as_str(h)) }
+    out
+}
+
+test "a message's text" {
+    assert drawn("a <b> & c") == "<span>a &lt;b&gt; &amp; c</span>"
+    assert drawn("x\n\ny") == "<span>x</span><br><br><span>y</span>"
+    let link = "<a href=\"https://a.b/c?d\" target=\"_blank\" rel=\"noopener noreferrer\">https://a.b/c?d</a>"
+    assert drawn("see https://a.b/c?d).") == "<span>see </span>$link<span>).</span>"
+    assert drawn("https:// javascript:alert(1)") == "<span>https:// javascript:alert(1)</span>"
+    assert !drawn("https://a\"onclick=x").contains("\"onclick")
+}
+
+test "times and days" {
+    // 2026-12-28 20:05 UTC.
+    let at = 20_815 * DAY + 20 * 3600 + 300
+    assert clock(at, 0) == "8:05 PM" && clock(at, -480) == "12:05 PM" && clock(at, 240) == "12:05 AM"
+    assert local(at, 240) / DAY == 20_816
+    assert day_name(20_815, 20_815) == "Today" && day_name(20_814, 20_815) == "Yesterday"
+    assert day_name(20_815, 20_900) == "Monday, 2026-12-28"
+}
+
+fn typed(mut m: Model, msg: Msg, value: str) {
+    let ev = vein.Event { value: value.clone() }
+    vein.Program.on(mut m, msg.clone(), mut ev)
+}
+
+test "nothing typed is lost when it can't be sent" {
+    // The draft had been saved, or not; more was typed after it, or not.
+    let m = Model { draft: "one" }
+    vein.Program.failed(mut m, Msg.Send, " one ")
+    assert boxed(m.unsent, m.draft) == "one"
+    m.draft = ""
+    assert boxed(m.unsent, m.draft) == "one"
+    vein.Program.failed(mut m, Msg.Send, "two")
+    m.draft = "two"
+    assert boxed(m.unsent, m.draft) == "one\ntwo"
+    m.draft = "three"
+    assert boxed(m.unsent, m.draft) == "one\ntwo\nthree"
+    m.draft = ""
+    vein.Program.failed(mut m, Msg.Draft, "four")
+    assert boxed(m.unsent, m.draft) == "one\ntwo\nfour"
+    typed(mut m, Msg.Draft, "one\ntwo\nfour!")
+    assert boxed(m.unsent, m.draft) == "one\ntwo\nfour!"
+
+    let m = Model {}
+    vein.Program.failed(mut m, Msg.Draft, "a")
+    vein.Program.failed(mut m, Msg.Send, "a")
+    assert boxed(m.unsent, m.draft) == "a"
+    typed(mut m, Msg.Send, "a")
+    assert boxed(m.unsent, m.draft) == "" && m.posts.len() == 1
+}
+
+fn p(id: i64, who: i64, at: i64) -> Post { Post { id, who, name: "p$who", text: "t", at } }
+
+test "messages by one person in a row are joined, and a new day says so" {
+    let m = Model { today: 11, page: Page.Room { direct: false, id: 1, thread: .None } }
+    let posts: Vec<Post> = [p(1, 1, 10 * DAY), p(2, 1, 10 * DAY + 60), p(3, 1, 10 * DAY + 600), p(4, 2, 10 * DAY + 610), p(5, 2, 11 * DAY), p(6, 2, 0)]
+    let l = lines(m, posts, true)
+    assert l.map { x => x.joined } == [false, true, false, false, false, true]
+    assert l.map { x => x.day.clone() } == ["Yesterday", "", "", "", "Today", ""]
+    assert l[0].thread == "/c/1/t/1" && l[5].thread == ""
+}

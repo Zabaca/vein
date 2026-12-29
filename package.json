@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun tools/dev.mjs todo todoserver 3000 dev.db examples/web",
+    "chat": "bun tools/dev.mjs chat chatserver 3001 chat.db examples/chatweb",
     "build": "bun tools/build.mjs",
     "test": "bun test/run.mjs"
   },
@@ -13,5 +14,10 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
-  "prettier": { "semi": false, "singleQuote": true, "printWidth": 140, "arrowParens": "avoid" }
+  "prettier": {
+    "semi": false,
+    "singleQuote": true,
+    "printWidth": 140,
+    "arrowParens": "avoid"
+  }
 }

@@ -1,0 +1,466 @@
+/// A chat for a team: channels, direct messages and threads.
+namespace chat
+
+@derive(std.Json, vein.Msg, Eq, Show)
+pub enum Msg {
+    @vein.Msg(save: true)
+    Send
+    @vein.Msg(save: true)
+    Reply
+    // Kept as it is typed, so that a look at another channel or a thread doesn't lose it.
+    @vein.Msg(save: true)
+    Draft
+    @vein.Msg(save: true)
+    ReplyDraft
+    Name
+    Password
+    Join
+    Leave
+    Add
+    Cancel
+    Channel
+    NewChannel
+}
+
+/// Every page and its address. The browser and the server both read addresses with [[route]].
+@derive(std.Json, Eq, Show)
+pub enum Page {
+    Home
+    /// `id` is a channel's, or the other person's in direct messages.
+    Room { direct: bool, id: i64, thread: Option<i64> }
+}
+
+pub fn route(path: str) -> Option<Page> {
+    if path == "/" { return .Some(Page.Home) }
+    let parts = std.text.split(path, "/")
+    if !(parts.len() == 3 || parts.len() == 5) || !parts[0].is_empty() { return .None }
+    let direct = parts[1] == "dm"
+    if !direct && parts[1] != "c" { return .None }
+    let id = number(parts[2]) ?? return .None
+    let thread: Option<i64> = if parts.len() == 3 { .None } else {
+        if parts[3] != "t" { return .None }
+        .Some(number(parts[4]) ?? return .None)
+    }
+    .Some(Page.Room { direct, id, thread })
+}
+
+fn number(text: str) -> Option<i64> {
+    let n = std.num.parse_i64(text) catch { _ => return .None }
+    if n > 0 && "$n" == text { .Some(n) } else { .None }
+}
+
+/// The address of a page's room, without its thread.
+pub fn base(page: Page) -> str {
+    match page {
+        Page.Home => "/"
+        Page.Room { direct, id, .. } => if direct { "/dm/$id" } else { "/c/$id" }
+    }
+}
+
+/// How many messages a room shows at first, and how many more each time.
+pub const SHOWN: u64 = 100
+
+/// A channel or a person in the sidebar.
+@derive(std.Json, Eq, Hash)
+pub struct Entry {
+    pub id: i64
+    pub name: str
+    /// Messages by others that this person hasn't had on screen.
+    pub unread: i64 = 0
+}
+
+@derive(std.Json, Eq, Hash)
+pub struct Post {
+    pub id: i64
+    pub who: i64
+    pub name: str
+    pub text: str
+    /// Seconds since 1970, or 0 until the server has it.
+    pub at: i64 = 0
+    pub replies: i64 = 0
+    /// There are new replies in a thread this person is in.
+    pub fresh: bool = false
+}
+
+/// What was typed into a message box and didn't reach the server, until the box is typed in again.
+pub struct Unsent {
+    /// Messages that weren't sent, one a line.
+    lost: str = ""
+    /// What was typed after them.
+    typed: str = ""
+}
+
+/// What the box shows, where `draft` is the text the server has for it.
+fn boxed(u: Unsent, draft: str) -> str {
+    let rest = if !u.typed.is_empty() { u.typed } else if u.lost.ends_with(draft) { "" } else { draft }
+    if u.lost.is_empty() || rest.is_empty() { "${u.lost}$rest" } else { "${u.lost}\n$rest" }
+}
+
+fn not_sent(u: Unsent, text: str) -> Unsent {
+    let text = text.trim()
+    Unsent { lost: if u.lost.is_empty() { text } else { "${u.lost}\n$text" } }
+}
+
+@derive(vein.Model)
+pub struct Model {
+    @vein.Model(server: true)
+    pub page: Page = Page.Home
+    /// Who is signed in; nobody when `id` is 0.
+    @vein.Model(server: true)
+    pub me: Entry = Entry { id: 0, name: "" }
+    @vein.Model(server: true)
+    pub channels: Vec<Entry> = []
+    @vein.Model(server: true)
+    pub people: Vec<Entry> = []
+    /// The open room's name, its newest messages, oldest first, and whether there are more before them.
+    @vein.Model(server: true)
+    pub room: str = ""
+    @vein.Model(server: true)
+    pub posts: Vec<Post> = []
+    @vein.Model(server: true)
+    pub older: bool = false
+    @vein.Model(server: true)
+    pub shown: u64 = SHOWN
+    /// The open thread: the message it is about, then the replies.
+    @vein.Model(server: true)
+    pub thread: Vec<Post> = []
+    @vein.Model(server: true)
+    pub draft: str = ""
+    @vein.Model(server: true)
+    pub reply_draft: str = ""
+    @vein.Model(server: true)
+    pub next_id: i64 = 1
+    /// Minutes to add to UTC for this browser's clock, and the day it is there, in days since 1970.
+    @vein.Model(server: true)
+    pub zone: i64 = 0
+    @vein.Model(server: true)
+    pub today: i64 = 0
+
+    pub unsent: Unsent = Unsent {}
+    pub unsent_reply: Unsent = Unsent {}
+    pub name: str = ""
+    pub password: str = ""
+    /// The name of a channel being added.
+    pub adding: Option<str> = .None
+    pub notice: str = ""
+}
+
+const DAY: i64 = 86_400
+
+fn local(at: i64, zone: i64) -> i64 { at + zone * 60 }
+
+fn clock(at: i64, zone: i64) -> str {
+    let minutes = local(at, zone) % DAY / 60
+    let hour = minutes / 60
+    let m = minutes % 60
+    "${if hour % 12 == 0 { 12 } else { hour % 12 }}:${if m < 10 { "0" } else { "" }}$m ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+fn day_name(day: i64, today: i64) -> str {
+    if day == today { return "Today" }
+    if day == today - 1 { return "Yesterday" }
+    let d = std.time.civil_from_days(day)
+    "${std.time.weekday_long(std.time.weekday(d))}, ${std.time.format_date(d)}"
+}
+
+/// A message with everything it shows: one that stays equal isn't drawn again.
+@derive(Eq, Hash)
+struct Line {
+    post: Post
+    time: str
+    /// Starts a new day.
+    day: str
+    /// Follows one by the same person closely, so the name isn't repeated.
+    joined: bool
+    /// The address of its thread, or empty inside one.
+    thread: str
+}
+
+fn lines(m: Model, posts: Vec<Post>, threads: bool) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let last_day = -1
+    for i in 0..posts.len() {
+        let p = posts[i]
+        let day = if p.at == 0 { m.today } else { local(p.at, m.zone) / DAY }
+        let joined = i > 0 && day == last_day && posts[i - 1].who == p.who && (p.at == 0 || p.at - posts[i - 1].at < 300)
+        out.push(Line {
+            post: p.clone()
+            time: if p.at == 0 { "" } else { clock(p.at, m.zone) }
+            day: if threads && day != last_day { day_name(day, m.today) } else { "" }
+            joined
+            thread: if threads && p.at != 0 { "${base(m.page)}/t/${p.id}${more(m.shown)}" } else { "" }
+        })
+        last_day = day
+    }
+    out
+}
+
+fn more(shown: u64) -> str { if shown == SHOWN { "" } else { "?show=$shown" } }
+
+/// `!`, `)`, `,`, `.`, `:`, `;` or `?`.
+fn ends_sentence(c: u8) -> bool { c == 33 || c == 41 || c == 44 || c == 46 || c == 58 || c == 59 || c == 63 }
+
+/// The text with its links made into links and its line breaks kept.
+fn rich(text: str) -> Vec<html.Html> {
+    let out: Vec<html.Html> = []
+    let lines = std.text.split(text, "\n")
+    for i in 0..lines.len() {
+        if i > 0 { out.push(html"<br>") }
+        let plain = ""
+        let words = std.text.split(lines[i], " ")
+        for j in 0..words.len() {
+            if j > 0 { plain.push(" ") }
+            let w = words[j]
+            if (w.starts_with("https://") && w.len() > 8) || (w.starts_with("http://") && w.len() > 7) {
+                // What ends the sentence isn't part of the address.
+                let end = w.len()
+                while end > 8 && ends_sentence(w.byte(end - 1)) { end -= 1 }
+                let link: str = w[0..end].clone()
+                if !plain.is_empty() { out.push(html"<span>$plain</span>") }
+                out.push(html"<a href=\"$link\" target=\"_blank\" rel=\"noopener noreferrer\">$link</a>")
+                plain = w[end..w.len()].clone()
+            } else { plain.push(w) }
+        }
+        if !plain.is_empty() { out.push(html"<span>$plain</span>") }
+    }
+    out
+}
+
+/// A colour for each person, one of twelve.
+fn face(id: i64, name: str) -> html.Html {
+    let first = ""
+    for c in name.chars() { first.push_char(c); break }
+    html"""
+        <span class="face f${"${id % 12}"}" aria-hidden="true">${first.upper()}</span>
+        """
+}
+
+impl vein.Row for Line {
+    fn draw(l: Line) -> html.Html {
+        let p = l.post
+        let day = if l.day.is_empty() { html.Html.empty() } else { vein"""
+            <div class="day"><span>${l.day}</span></div>
+            """ }
+        let who = if l.joined { html.Html.empty() } else { vein"""
+            <b>${p.name}</b>
+            """ }
+        let picture = if l.joined { html.Html.empty() } else { face(p.who, p.name) }
+        let chip = if p.replies == 0 { html.Html.empty() } else {
+            vein"""
+                <a class="chip ${if p.fresh { "fresh" } else { "" }}" href="${l.thread}">${"${p.replies}"} ${if p.replies == 1 { "reply" } else { "replies" }}${if p.fresh { ", new" } else { "" }}</a>
+                """
+        }
+        let start = if l.thread.is_empty() || p.replies > 0 { html.Html.empty() } else {
+            vein"""
+                <a class="start" href="${l.thread}" aria-label="Reply to ${p.name} in a thread">Reply</a>
+                """
+        }
+        vein"""
+        <li ${vein.key("${p.id}")} class="${if l.joined { "joined" } else { "" }} ${if p.at == 0 { "sending" } else { "" }}">$day<div class="post">$picture<div class="said">$who<time>${l.time}</time><p class="text">${rich(p.text)}</p>$chip</div>$start</div></li>
+        """
+    }
+}
+
+fn entry(e: Entry, direct: bool, page: Page, me: i64) -> html.Html {
+    let here = match page {
+        Page.Home => false
+        Page.Room { direct: d, id, .. } => d == direct && id == e.id
+    }
+    let badge = if e.unread == 0 { html.Html.empty() } else { vein"""
+        <span class="badge" aria-label="${"${e.unread}"} unread">${if e.unread > 99 { "99+" } else { "${e.unread}" }}</span>
+        """ }
+    vein"""
+    <li ${vein.key("${e.id}")}><a href="${if direct { "/dm/" } else { "/c/" }}${"${e.id}"}" class="${if e.unread > 0 { "unread" } else { "" }}" ${html.flag("aria-current", here)}>${if direct { face(e.id, e.name) } else { html"""
+        <span class="hash" aria-hidden="true">#</span>
+        """ }}<span class="name">${e.name}${if direct && e.id == me { " (you)" } else { "" }}</span>$badge</a></li>
+    """
+}
+
+fn sidebar(m: Model) -> html.Html {
+    let channels: Vec<html.Html> = m.channels.map { e => entry(e, false, m.page, m.me.id) }
+    let people: Vec<html.Html> = m.people.map { e => entry(e, true, m.page, m.me.id) }
+    let add = if m.adding is .Some(name) {
+        vein"""
+        <form class="new" @submit=${Msg.NewChannel}><input autofocus autocomplete="off" maxlength="30" aria-label="Name of the new channel" placeholder="Name, then Enter" value="$name" @input=${Msg.Channel} @keydown.escape=${Msg.Cancel}></form>
+        """
+    } else { html.Html.empty() }
+    vein"""
+    <aside>
+      <header><b>Vein chat</b><button @click=${Msg.Leave}>Sign out</button></header>
+      <nav aria-label="Channels and people">
+        <h2>Channels <button aria-label="Add a channel" @click=${Msg.Add}>+</button></h2>
+        $add
+        <ul>$channels</ul>
+        <h2>Direct messages</h2>
+        <ul>$people</ul>
+      </nav>
+      <p class="problem" role="alert">${if m.page is Page.Home || m.adding is .Some(_) { m.notice } else { "" }}</p>
+    </aside>
+    """
+}
+
+fn composer(key: str, label: str, draft: str, typed: Msg, sent: Msg) -> html.Html {
+    vein"""
+    <form class="composer" ${vein.key(key)} @submit=$sent>
+      <textarea autofocus rows="1" maxlength="4000" aria-label="$label" placeholder="$label" @input=$typed @keydown.enter=$sent>\n$draft</textarea>
+      <button ${html.flag("disabled", draft.trim().is_empty())}>Send</button>
+    </form>
+    """
+}
+
+fn conversation(m: Model, direct: bool, mut page: vein.Page) -> html.Html {
+    let at = base(m.page)
+    let title = if direct { m.room.clone() } else { "# ${m.room}" }
+    let older = if !m.older { html.Html.empty() } else { vein"""
+        <a class="older" href="$at?show=${m.shown + SHOWN}">Show older messages</a>
+        """ }
+    let empty = if !m.posts.is_empty() { html.Html.empty() } else { vein"""
+        <p class="empty">Nothing here yet. Say something.</p>
+        """ }
+    vein"""
+    <section class="room" aria-label="$title">
+      <header><a class="back" href="/" aria-label="All channels">‹</a><h1>$title</h1></header>
+      <div class="scroll" ${vein.key("scroll $at")}><div>$older$empty<ol>${page.each("posts", lines(m, m.posts, true))}</ol></div></div>
+      <p class="problem" role="alert">${if m.adding is .None { m.notice } else { "" }}</p>
+      ${composer("to $at", if direct { "Message ${m.room}" } else { "Message #${m.room}" }, boxed(m.unsent, m.draft), Msg.Draft, Msg.Send)}
+    </section>
+    """
+}
+
+fn thread(m: Model, id: i64, mut page: vein.Page) -> html.Html {
+    let at = base(m.page)
+    vein"""
+    <section class="room thread" aria-label="Thread">
+      <header><a class="back" href="$at${more(m.shown)}" aria-label="Close the thread">‹</a><h2>Thread</h2><a class="close" href="$at${more(m.shown)}" aria-label="Close the thread">×</a></header>
+      <div class="scroll" ${vein.key("scroll $id")}><div><ol>${page.each("thread", lines(m, m.thread, false))}</ol></div></div>
+      ${composer("reply $id", "Reply in this thread", boxed(m.unsent_reply, m.reply_draft), Msg.ReplyDraft, Msg.Reply)}
+    </section>
+    """
+}
+
+fn door(m: Model) -> html.Html {
+    vein"""
+    <section class="door">
+      <h1>Vein chat</h1>
+      <p>Channels, direct messages and threads, written in Blood. A name nobody has yet makes a new account.</p>
+      <form @submit=${Msg.Join}>
+        <label>Name<input name="name" autocomplete="username" maxlength="30" autofocus value="${m.name}" @input=${Msg.Name}></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="200" @input=${Msg.Password}></label>
+        <button>Go in</button>
+        <p class="problem" role="alert">${m.notice}</p>
+      </form>
+    </section>
+    """
+}
+
+/// What a sent message does to the page before the server has it.
+fn said(m: Model, value: str) -> Option<Post> {
+    let text = value.trim()
+    if text.is_empty() { return .None }
+    .Some(Post { id: m.next_id, who: m.me.id, name: m.me.name.clone(), text })
+}
+
+impl vein.Program<Msg, Api.Reply> for Model {
+    fn start() -> Model { Model {} }
+
+    fn title(m: Model) -> str {
+        if m.me.id == 0 { return "Vein chat" }
+        let unread = 0
+        for e in m.channels { unread += e.unread }
+        for e in m.people { unread += e.unread }
+        let count = if unread == 0 { "" } else { "($unread) " }
+        match m.page {
+            Page.Home => "${count}Vein chat"
+            Page.Room { direct, .. } => "$count${if direct { "" } else { "#" }}${m.room}"
+        }
+    }
+
+    fn draw(m: Model, mut page: vein.Page) -> html.Html {
+        let shown = if m.me.id == 0 { door(m) } else {
+            let (kind, open, side) = match m.page {
+                Page.Home => ("home", vein"""
+                    <section class="room"><p class="empty">Pick a channel or a person.</p></section>
+                    """, html.Html.empty())
+                Page.Room { direct, thread: t, .. } => {
+                    let open = conversation(m, direct, mut page)
+                    if t is .Some(id) { ("threaded", move open, thread(m, id, mut page)) } else { ("open", move open, html.Html.empty()) }
+                }
+            }
+            vein"""
+                <div class="chat $kind">${sidebar(m)}$open$side</div>
+                """
+        }
+        vein"""
+        <div class="going" role="progressbar" aria-label="Loading" ${html.flag("hidden", page.going is .None)}></div>$shown
+        """
+    }
+
+    fn on(mut m: Model, move msg: Msg, mut ev: vein.Event) {
+        match move msg {
+            Msg.Draft => { m.unsent = Unsent {}; m.draft = ev.value.clone() }
+            Msg.ReplyDraft => { m.unsent_reply = Unsent {}; m.reply_draft = ev.value.clone() }
+            Msg.Send => {
+                m.notice = ""
+                let p = said(m, ev.value) ?? return
+                m.posts.push(move p)
+                m.next_id += 1
+                m.unsent = Unsent {}
+                m.draft = ""
+            }
+            Msg.Reply => {
+                m.notice = ""
+                let p = said(m, ev.value) ?? return
+                let Page.Room { thread: .Some(root), .. } = m.page else { return }
+                for q in mut m.posts { if q.id == root { q.replies += 1 } }
+                m.thread.push(move p)
+                m.next_id += 1
+                m.unsent_reply = Unsent {}
+                m.reply_draft = ""
+            }
+            Msg.Name => m.name = ev.value.clone()
+            Msg.Password => m.password = ev.value.clone()
+            Msg.Join => {
+                m.notice = ""
+                Api.Ask.join(mut ev, m.name, m.password)
+            }
+            Msg.Leave => Api.Ask.leave(mut ev)
+            Msg.Add => { m.notice = ""; m.adding = if m.adding is .None { .Some("") } else { .None } }
+            Msg.Cancel => { m.notice = ""; m.adding = .None }
+            Msg.Channel => m.adding = .Some(ev.value.clone())
+            Msg.NewChannel => { m.notice = ""; Api.Ask.new_channel(mut ev, m.adding ?? "") }
+        }
+    }
+
+    /// What the server's answers do to the page. After the ones that worked, it sends the browser on.
+    fn reply(mut m: Model, move r: Api.Reply) {
+        match move r {
+            .Join { .. } => m.password = ""
+            .JoinWrongPassword { .. } => m.notice = "Someone has that name, and that isn't their password."
+            .JoinShortPassword { .. } => m.notice = "A new account needs a password of at least $SHORTEST_PASSWORD characters."
+            .JoinBadName { .. } => m.notice = "Give a name of up to 30 characters."
+            .JoinFailed { .. } => m.notice = "Couldn't reach the server. Try again."
+            .Leave { .. } => ()
+            .LeaveFailed { .. } => m.notice = "Couldn't reach the server. Try again."
+            .NewChannel { .. } => m.adding = .None
+            .NewChannelNameTaken { .. } => m.notice = "There is a channel with that name."
+            .NewChannelBadName { .. } => m.notice = "Give a name of up to 30 characters."
+            .NewChannelFailed { .. } => m.notice = "Couldn't reach the server. Try again."
+        }
+    }
+
+    /// The page is back to what the server last confirmed; what was typed goes back in its box.
+    fn failed(mut m: Model, msg: Msg, value: str) {
+        match msg {
+            Msg.Send => { m.notice = "That message wasn't sent. Try again."; m.unsent = not_sent(m.unsent, value) }
+            Msg.Reply => { m.notice = "That reply wasn't sent. Try again."; m.unsent_reply = not_sent(m.unsent_reply, value) }
+            Msg.Draft => m.unsent = Unsent { lost: m.unsent.lost.clone(), typed: value.clone() }
+            Msg.ReplyDraft => m.unsent_reply = Unsent { lost: m.unsent_reply.lost.clone(), typed: value.clone() }
+            _ => ()
+        }
+    }
+}
+
+@export("vein")
+pub fn run(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 { vein.run<Model, Msg, Api.Reply>(op, app, a, b, mut out) }
+
+pub fn root() {}

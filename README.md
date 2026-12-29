@@ -2,7 +2,7 @@
 
 A small web framework for [Blood](https://github.com/anomalyco/blood). You write the page, its behaviour and its server functions in Blood. The server draws the first page, then the same code runs in the browser as WebAssembly.
 
-**This is an experiment.** Blood is pre-alpha, and Vein has only ever run its own two examples. Don't put it in front of users.
+**This is an experiment.** Blood is pre-alpha, and Vein has only ever run its own three examples. Don't put it in front of users.
 
 <img src="docs/todo.png" alt="The todo example: a list with drag handles, tick boxes and an add box" width="400">
 
@@ -49,7 +49,7 @@ pub fn run(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 { vein.run
 pub fn root() {}
 ```
 
-`draw` turns the state into HTML. `@click`, `@input` and the other events name a message, and `on` changes the state when one arrives. [`web/bridge.js`](web/bridge.js) patches the page to match, keeping focus, the caret and the elements that stayed.
+`draw` turns the state into HTML. `@click`, `@input` and the other events name a message, and `on` changes the state when one arrives. `@keydown.enter` takes over that key and leaves Shift and Enter alone, for a box that sends on Enter. [`web/bridge.js`](web/bridge.js) patches the page to match, keeping focus, the caret and the elements that stayed.
 
 ## Long lists
 
@@ -119,7 +119,7 @@ A file that stops halfway starts again from the beginning, and only when the app
 
 Mark a message `@vein.Msg(save: true)` and the page changes at once while the server saves it behind. The two sides each have their own code for it: `on` changes the page, and the app's server changes the database, with one `UPDATE` for a tick ([`examples/todoserver/server.blood`](examples/todoserver/server.blood)).
 
-The server answers with a short mark of the state it ended up with. If the browser's own state has the same mark, nothing more is sent. If not, because another device changed something or the two disagree, the browser fetches the page's data and shows that. A save that fails is undone on the page, and the app is told which.
+The server answers with a short mark of the state it ended up with. If the browser's own state has the same mark, nothing more is sent. If not, because another device changed something or the two disagree, the browser fetches the page's data and shows that. A save that fails is undone on the page, and `failed` in the app is told which. That is the place to keep what was typed, in a field the server doesn't fill.
 
 Ticking a todo in a list of 1,000 takes the server about 0.3 ms, and it sends 0.1 KB back.
 
@@ -190,9 +190,10 @@ Then open http://127.0.0.1:3000. Dev mode shows a change when you save the file:
 | Command | What it does |
 |---|---|
 | `bun run dev` | Runs the todo example and rebuilds it as you edit |
+| `bun run chat` | The same for the chat example, on port 3001 |
 | `bun run build` | Builds the todo example into `dist/` |
 | `bun run test` | Runs every browser check; first run `bunx playwright install chromium` |
-| `blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter` | Runs the Blood tests |
+| `blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/chat examples/chatserver examples/counter` | Runs the Blood tests |
 
 It has been run only on an Apple silicon Mac.
 
@@ -205,6 +206,7 @@ It has been run only on an Apple silicon Mac.
 | `web/bridge.js` | Vein's JavaScript: patches the page. An app adds a few lines to start it, as in `examples/web/start.js` |
 | `examples/counter` | The smallest app, browser only; `test/counter.mjs` shows the page that loads it |
 | `examples/todo`, `examples/todoserver` | Pages, SQLite, drag to reorder, server functions |
+| `examples/chat`, `examples/chatserver` | Accounts, channels, direct messages and threads, each page hearing only what concerns it |
 | `tools` | Dev mode and the build |
 | `test` | Browser checks, and the same app in React to compare timings |
 
