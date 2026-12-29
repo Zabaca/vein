@@ -2,6 +2,16 @@
 /// a first visit, just a page's data when the browser already runs the app, and saved messages.
 namespace vein.server
 
+/// How a program that connects over a WebSocket is let in.
+pub struct Welcome {
+    /// The app's own note about it, such as the number of the last message it has. `news` and `heard` get it back.
+    pub known: str = ""
+    /// Whose connection it is. One `who` can hold `most` at a time, so that none of them takes the room of the others.
+    /// Empty is no limit.
+    pub who: str = ""
+    pub most: u64 = 10
+}
+
 /// One page, drawn, with the state it was drawn from so the browser can carry on from there.
 pub struct Drawn {
     pub title: str
@@ -48,9 +58,8 @@ pub service Backend {
     /// those that name nothing. For data that something else writes.
     fn tick() -> Vec<str> { [] }
     /// Lets another program in over a WebSocket at `visit.path`, once [[Settings.sockets]] is on. None refuses it, so ask
-    /// for a key in a header. `visit.watch` names what it hears of. The answer is the app's own note about this program,
-    /// such as the number of the last message it has, and the next two get it back.
-    fn connect(mut visit: vein.Visit) -> Option<str> fails { vein.Failed } { .None }
+    /// for a key in a header. `visit.watch` names what it hears of.
+    fn connect(mut visit: vein.Visit) -> Option<Welcome> fails { vein.Failed } { .None }
     /// What to send a program that has just connected, and again whenever something it watches has changed. Ask here
     /// too whether it is still welcome: none hangs up.
     fn news(visit: vein.Visit, mut known: str) -> Option<Vec<str>> fails { vein.Failed } { .Some([]) }

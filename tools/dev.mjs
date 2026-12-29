@@ -222,8 +222,11 @@ Bun.serve({
         up.onopen = () => done(true)
         up.onerror = up.onclose = () => done(false)
       })
+      if (!open || req.signal.aborted) up.close()
       if (!open) return new Response('The app refused this socket.', { status: 401 })
-      return self.upgrade(req, { data: { up, early } }) ? undefined : new Response(null, { status: 400 })
+      if (self.upgrade(req, { data: { up, early } })) return undefined
+      up.close()
+      return new Response(null, { status: 400 })
     }
     const body = req.body ? await req.arrayBuffer() : undefined
     let r

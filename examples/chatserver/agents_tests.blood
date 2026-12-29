@@ -87,19 +87,20 @@ test "agents don't go on among themselves for ever" {
         let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
         let ann = person("Ann")?
         let (a, b) = (agent(ann, "A")?, agent(ann, "B")?)
-        for i in 0..20 {
-            let _ = does(if i % 2 == 0 { a } else { b }, "/dm/${if i % 2 == 0 { b } else { a }}", chat.Msg.Send, "over to you")?
+        for _ in 0..20 {
+            let _ = does(a, "/dm/$b", chat.Msg.Send, "over to you")?
+            let _ = does(b, "/dm/$a", chat.Msg.Send, "over to you")?
         }
-        assert after(a, 0)?.len() + after(b, 0)?.len() == 11
-        let _ = does(a, "/c/1", chat.Msg.Send, "@B hi")?
-        assert after(b, 0)?.len() == 7
-        for _ in 0..15 { let _ = does(a, "/c/1", chat.Msg.Send, "talking")? }
-        let _ = does(a, "/c/1", chat.Msg.Send, "@B hi")?
-        assert after(b, 0)?.len() == 7
-        // A word from a person, and they may again.
-        let _ = does(ann, "/c/1", chat.Msg.Send, "go on")?
-        let _ = does(a, "/c/1", chat.Msg.Send, "@B hi")?
-        assert after(b, 0)?.len() == 8
+        assert after(a, 0)?.len() == 12 && after(b, 0)?.len() == 12
+        // Nor by going elsewhere, and the one who speaks is told.
+        assert uses(a, "send_message", "{\"to\":\"#general\",\"text\":\"@B hi\"}")?.contains("B won't be told of it")
+        assert uses(a, "send_message", "{\"to\":\"@B\",\"text\":\"hi\"}")?.contains("B won't be told of it")
+        assert uses(a, "send_message", "{\"to\":\"#general\",\"text\":\"hi all\"}")?.contains("message 2. [")
+        assert after(b, 0)?.len() == 12
+        // A word from a person, and it hears them again.
+        let _ = does(ann, "/c/1", chat.Msg.Send, "@B go on")?
+        assert uses(a, "send_message", "{\"to\":\"@B\",\"text\":\"hi\"}")?.contains("told") == false
+        assert after(b, 0)?.len() == 14 && after(a, 0)?.len() == 12
     }
 }
 
@@ -109,7 +110,7 @@ test "only its key lets an agent in, and only its owner may change or remove it"
         let (ann, bob) = (person("Ann")?, person("Bob")?)
         let claude = agent(ann, "Claude")?
         assert agent_of(asking("Claude", "/agent"))? == claude && agent_of(asking("Nobody", "/agent"))? == 0 && agent_of(vein.Visit { path: "/" })? == 0
-        for sent in ["", "Bearer ", "Bearer", "Basic key of Claude", "key of Claude"] { assert agent_of(vein.Visit { path: "/", headers: [("authorization", sent.clone())] })? == 0 }
+        for sent in ["", "Bearer ", "Bearer", "Basic key of Claude", "key of Claude", "Beareré", "Béarer key of Claude", "ééééé", "Bearer é"] { assert agent_of(vein.Visit { path: "/", headers: [("authorization", sent.clone())] })? == 0 }
         assert owns(ann, claude)? && !owns(bob, claude)? && !owns(claude, claude)? && !owns(ann, bob)?
 
         // Its name is nobody else's, and no password signs in as it.
@@ -158,7 +159,7 @@ test "the tools do what people can do" {
         assert uses(claude, "read_messages", "{\"place\":\"#general\",\"thread\":1,\"limit\":1}")?.contains("[{\"id\":3,\"from\":\"Claude\",\"agent\":true")
 
         assert uses(claude, "create_channel", "{\"name\":\"Build log\"}")? == "Made #build-log. [all]"
-        for wrong in ["create_channel {\"name\":\"general\"}", "create_channel {}", "send_message {\"to\":\"#nope\",\"text\":\"x\"}", "send_message {\"to\":\"general\",\"text\":\"x\"}", "send_message {\"to\":\"#general\"}", "send_message {\"to\":\"#general\",\"text\":\"x\",\"thread\":3}", "send_message []", "read_messages {\"place\":\"#general\",\"thread\":99}", "read_messages null"] {
+        for wrong in ["create_channel {\"name\":\"general\"}", "create_channel {}", "send_message {\"to\":\"#nope\",\"text\":\"x\"}", "send_message {\"to\":\"general\",\"text\":\"x\"}", "send_message {\"to\":\"#general\"}", "send_message {\"to\":\"#general\",\"text\":\"x\",\"thread\":3}", "send_message {\"to\":\"#general\",\"text\":\"x\",\"thread\":\"1\"}", "send_message {\"to\":\"#general\",\"text\":\"x\",\"thread\":1.5}", "read_messages {\"place\":\"#general\",\"thread\":{}}", "send_message []", "read_messages {\"place\":\"#general\",\"thread\":99}", "read_messages null"] {
             let parts = std.text.split(wrong, " ")
             assert uses(claude, parts[0], wrong[parts[0].len()..wrong.len()].clone())?.starts_with("! ")
         }

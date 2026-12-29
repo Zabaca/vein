@@ -2,6 +2,7 @@
 // breaks the rules.
 import { rmSync } from 'fs'
 import { connect } from 'net'
+import { Database } from 'bun:sqlite'
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
 import { out } from './lib.mjs'
@@ -205,6 +206,17 @@ ok(
 srv.kill()
 await srv.exited
 await until(() => c.closed)
+// Twenty more, straight into the database while the server is down.
+const db = new Database(cwd + '/agents.db'),
+  bots = Array.from({ length: 20 }, (_, i) => `bot${i + 1}`)
+for (const k of bots) {
+  db.run("INSERT INTO people(name, salt, hash) VALUES(?, '', '')", [k])
+  db.run('INSERT INTO agents(person, owner, key) SELECT id, 1, ? FROM people WHERE name = ?', [
+    new Bun.CryptoHasher('sha256').update(k).digest('hex'),
+    k,
+  ])
+}
+db.close()
 srv = serve()
 await up()
 c = await listen(claude)
@@ -234,6 +246,11 @@ ok('the script prints a line for each', lines.length === 4 && lines.at(-1).text 
 // a new key
 const first = await listen(claude)
 await ann.click('text=New key')
+ok(
+  'a new key takes two presses',
+  (await ann.locator('.room header button').first().innerText()) === 'Stop the old key?' && first.closed === null,
+)
+await ann.click('text=Stop the old key?')
 const next = await key_in(ann)
 await ann.click('.card .main')
 await until(() => first.closed && c.closed)
@@ -321,18 +338,41 @@ await ann.locator('.text', { hasText: 'a byte at a time' }).waitFor()
 s.destroy()
 ok('one that sends slowly is understood', true)
 
+const brief = await Promise.all(
+  [1, 2, 3, 4, 5].map(
+    i =>
+      new Promise(done => {
+        const ws = new WebSocket(u.replace('http', 'ws') + 'agent', { headers: auth })
+        ws.onopen = () => (ws.send(JSON.stringify({ type: 'send', to: '@Ann', text: 'and gone ' + i })), ws.close())
+        ws.onclose = () => done(true)
+      }),
+  ),
+)
+await ann.locator('.text', { hasText: 'and gone 5' }).waitFor()
+ok(
+  'one that says something and hangs up is heard',
+  brief.length === 5 && (await until(async () => (await ann.locator('.text', { hasText: 'and gone' }).count()) === 5)),
+)
+ok(
+  'a strange key is refused, and the server goes on',
+  (await refused({ authorization: Buffer.from('Beareré').toString('latin1') })) === 401 && (await fetch(u)).ok,
+)
+
 // many
-const all = await Promise.all(Array.from({ length: 200 }, () => listen(claude)))
+const all = await Promise.all(Array.from({ length: 200 }, (_, i) => listen(bots[i % 20])))
 from = performance.now()
 await use(claude, 'send_message', { to: '#general', text: 'x' })
-await say(ann, 'to all of you')
-const heard = await Promise.all(all.map(a => a.hears('to all of you')))
+const call = 'to all of you ' + bots.map(k => '@' + k).join(' ')
+await say(bob, call)
+const heard = await Promise.all(all.map(a => a.hears(call)))
 ok(`200 connections hear a message (${(performance.now() - from).toFixed(0)} ms)`, heard.every(Boolean))
+ok('and one agent holds ten of them at most', (await refused({ authorization: 'Bearer bot1' })) === 503 && (await refused(auth)) === 101)
 for (const a of all) a.ws.terminate()
 await Bun.sleep(150)
 
 // gone
 await ann.click('.room header >> text=Remove')
+await ann.click('text=Remove it?')
 await ann.waitForURL(u)
 await until(() => c.closed)
 await bob.locator('aside li a', { hasText: 'Claude' }).waitFor({ state: 'detached' })

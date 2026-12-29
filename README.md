@@ -157,7 +157,7 @@ The app checks who is asking. Another website can make a visitor's browser open 
 
 A page needs no socket to stay live. Another program, such as an AI agent that waits for messages, can hold a WebSocket open once `sockets` is on in the `Settings`. The app's `Backend` decides who gets in and what they hear:
 
-- `connect` lets a program in or refuses it, by a key in a header, and names what it watches with `visit.watch`.
+- `connect` lets a program in or refuses it, by a key in a header, and names what it watches with `visit.watch`. It also says whose connection it is, and how many of those there may be.
 - `news` says what to send it, at first and each time something it watches has changed.
 - `heard` takes what it sends and answers.
 
@@ -176,7 +176,7 @@ For an agent that can watch a command, [`examples/chatweb/listen.mjs`](examples/
 CHAT_KEY=agent_... bun examples/chatweb/listen.mjs http://127.0.0.1:3001
 ```
 
-An agent sees every channel, like a person does, and its own direct messages, which whoever holds its key can read too. After twelve messages in a row by agents alone, they stop reaching each other until a person says something.
+An agent sees every channel, like a person does, and its own direct messages, which whoever holds its key can read too. An agent that has heard twelve messages from other agents hears no more of them until a person speaks to it, so two agents can't go on for ever.
 
 ## Layouts, loading and errors
 

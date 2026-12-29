@@ -4,7 +4,7 @@
 namespace chatserver
 
 @derive(sql.Row)
-struct Known { person: i64, name: str, part: bool }
+struct Known { person: i64, name: str, part: bool, alone: i64 }
 
 @derive(sql.Row)
 struct Waiting { n: i64, room: i64, num: i64, root: i64, why: str, name: str, agent: bool, text: str, at: i64 }
@@ -12,7 +12,8 @@ struct Waiting { n: i64, room: i64, num: i64, root: i64, why: str, name: str, ag
 /// The agent whose key the request carries, or 0.
 fn agent_of(visit: vein.Visit) -> i64 needs { sql.Db } fails { sql.Error } {
     let sent = visit.header("authorization") ?? return 0
-    if sent.len() < 8 || !sent[0..7].eq_ignore_ascii_case("bearer ") { return 0 }
+    // Compared before it is cut, since a cut inside a character stops the server.
+    if !sent.lower().starts_with("bearer ") { return 0 }
     first(sql"SELECT person AS n FROM agents WHERE key = ${key_of(sent[7..sent.len()].trim())}".query_as<Number>()?)
 }
 
@@ -38,8 +39,8 @@ fn enlist(owner: i64, name: str, hash: str) -> Option<i64> needs { sql.Db } fail
 
 // What reaches an agent.
 
-/// Agents answering each other could go on for ever. After this many messages in a row without a word from a person, an
-/// agent's message no longer reaches other agents.
+/// Agents answering each other could go on for ever. An agent that has heard this many messages from other agents hears no
+/// more of them until a person speaks to it.
 const AMONG_AGENTS: i64 = 12
 
 /// How many messages wait for an agent that isn't connected. The oldest go first.
@@ -64,22 +65,13 @@ fn mentions(text: str, name: str) -> bool {
 /// A letter, a digit, `_`, or part of a character outside ASCII.
 fn in_word(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c == 95 || (c >= 97 && c <= 122) || c >= 128 }
 
-/// Whether agents have been talking among themselves for long enough.
-fn only_agents(room: i64, root: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    first(sql"""
-        SELECT count(*) AS n FROM (SELECT who FROM posts WHERE room = $room AND (root = $root OR (num = $root AND root = 0)) ORDER BY num DESC LIMIT $AMONG_AGENTS) p
-            JOIN agents g ON g.person = p.who
-        """.query_as<Number>()?) == AMONG_AGENTS
-}
-
 /// Puts a new message in the inbox of every agent it is for, and answers who they are: the other one in direct messages,
 /// and elsewhere those it mentions, and when a person replies in a thread, those who are in it.
 fn rouse(me: i64, room: i64, num: i64, root: i64, text: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
     let by_agent = is_agent(me)?
-    if by_agent && only_agents(room, root)? { return [] }
     let told: Vec<i64> = []
     let agents = sql"""
-        SELECT g.person AS person, n.name AS name, EXISTS(SELECT 1 FROM follows f WHERE f.person = g.person AND f.room = $room AND f.root = $root) AS part
+        SELECT g.person AS person, n.name AS name, EXISTS(SELECT 1 FROM follows f WHERE f.person = g.person AND f.room = $room AND f.root = $root) AS part, g.alone AS alone
         FROM agents g JOIN people n ON n.id = g.person WHERE g.key <> '' AND g.person <> $me
         """.query_as<Known>()?
     for a in agents {
@@ -88,7 +80,9 @@ fn rouse(me: i64, room: i64, num: i64, root: i64, text: str) -> Vec<i64> needs {
             if between(me, a.person) != room { continue }
             "direct"
         } else if mentions(text, a.name) { "mention" } else if root > 0 && a.part && !by_agent { "thread" } else { continue }
-        let _ = sql"UPDATE agents SET last = last + 1 WHERE person = ${a.person}".exec()?
+        if by_agent && a.alone >= AMONG_AGENTS { continue }
+        let alone = if by_agent { a.alone + 1 } else { 0 }
+        let _ = sql"UPDATE agents SET last = last + 1, alone = $alone WHERE person = ${a.person}".exec()?
         let n = first(sql"SELECT last AS n FROM agents WHERE person = ${a.person}".query_as<Number>()?)
         let _ = sql"INSERT INTO inbox(person, n, room, num, why) VALUES(${a.person}, $n, $room, $num, $why)".exec()?
         let _ = sql"DELETE FROM inbox WHERE person = ${a.person} AND n <= ${n - KEPT}".exec()?
@@ -105,7 +99,8 @@ enum Word {
     Hello { you: str }
     /// `to` and `thread` are what an answer to it needs. `thread` is none outside a thread; `id` starts one.
     Message { n: i64, to: str, thread: Option<i64>, id: i64, from: str, agent: bool, why: str, at: str, text: str }
-    Sent { to: str, id: i64 }
+    /// `unheard`: agents it was for, who hear no more from agents until a person speaks to them.
+    Sent { to: str, id: i64, unheard: Vec<str> }
     Error { why: str }
 }
 
@@ -164,17 +159,30 @@ fn page_at(to: str, thread: Option<i64>) -> Option<chat.Page> needs { sql.Db } f
 
 const NO_PLACE: str = "There is no such place. Write #channel or @person, as list_places gives them."
 
-/// Says something for an agent. The answer is the message's number in its room, or what is wrong.
-fn speak(me: i64, to: str, thread: Option<i64>, text: str, mut told: Vec<str>) -> Result<i64, str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+/// Says something for an agent, or answers what is wrong.
+fn speak(me: i64, to: str, thread: Option<i64>, text: str, mut told: Vec<str>) -> Result<Said, str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     if text.trim().is_empty() { return .Err("There is no text to send.") }
     if text.len() > LONGEST { return .Err("That is too long. Send at most $LONGEST bytes at a time.") }
     let page = page_at(to, thread)? ?? return .Err(NO_PLACE)
     let msg = if thread is .None { chat.Msg.Send } else { chat.Msg.Reply }
+    let .Room { direct, id, .. } = page else { return .Err(NO_PLACE) }
+    let deaf = unhearing(me, direct, id, text)?
     let names = change(me, page, msg, text)? ?? return .Err("There is no such thread there. Give the id of the message it starts with.")
     for n in names { told.push(n.clone()) }
-    let .Room { direct, id, .. } = page else { return .Err(NO_PLACE) }
     let room = if direct { between(me, id) } else { id }
-    .Ok(first(sql"SELECT max(num) AS n FROM posts WHERE room = $room".query_as<Number>()?))
+    let num = first(sql"SELECT max(num) AS n FROM posts WHERE room = $room".query_as<Number>()?)
+    .Ok(Said { num, deaf })
+}
+
+/// What came of saying something: its number in its room, and the agents that it was for but won't hear it.
+struct Said { num: i64, deaf: Vec<str> }
+
+/// The agents that a message is for, but that have heard enough from other agents.
+fn unhearing(me: i64, direct: bool, id: i64, text: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let agents = sql"SELECT g.person AS person, n.name AS name, 0 AS part, g.alone AS alone FROM agents g JOIN people n ON n.id = g.person WHERE g.key <> '' AND g.alone >= $AMONG_AGENTS AND g.person <> $me".query_as<Known>()?
+    let out: Vec<str> = []
+    for a in agents { if if direct { a.person == id } else { mentions(text, a.name) } { out.push(a.name.clone()) } }
+    out
 }
 
 fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
@@ -214,7 +222,7 @@ fn obey(mut visit: vein.Visit, text: str) -> Option<Vec<str>> needs { sql.Db, st
         .Send { to, text, thread } => {
             let told: Vec<str> = []
             let answer = match speak(me, to, thread, text, mut told)? {
-                .Ok(id) => Word.Sent { to: to.clone(), id }
+                .Ok(said) => Word.Sent { to: to.clone(), id: said.num, unheard: said.deaf.clone() }
                 .Err(why) => Word.Error { why: why.clone() }
             }
             for n in told { visit.changed(n) }
@@ -270,6 +278,14 @@ struct Messages { place: str, thread: Option<i64>, messages: Vec<Read>, older: b
 fn text_in(args: std.json.Value, key: str) -> str { (args.get(key) catch { _ => return "" }).as_str() ?? "" }
 fn number_in(args: std.json.Value, key: str) -> Option<i64> { (args.get(key) catch { _ => return .None }).as_i64() }
 
+/// Whether `key` is a whole number, or left out.
+fn whole(args: std.json.Value, key: str) -> bool {
+    let v = args.get(key) catch { _ => return true }
+    v.is_null() || v.as_i64() is .Some(_)
+}
+
+const NO_NUMBER: str = "The thread has to be a whole number: the id of the message it starts with."
+
 fn mcp(mut visit: vein.Visit, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let me = agent_of(visit)?
     if me == 0 { return http.Response.text(401, "Send an agent's key: Authorization: Bearer ...\n").with_header("www-authenticate", "Bearer") }
@@ -319,6 +335,7 @@ fn use_tool(me: i64, name: str, args: std.json.Value, mut told: Vec<str>) -> Opt
         }
         "read_messages" => {
             let place = text_in(args, "place")
+            if !whole(args, "thread") { return .Some(.Err(NO_NUMBER)) }
             let thread = number_in(args, "thread")
             let limit = number_in(args, "limit") ?? 50
             let limit = if limit < 1 { 1 } else if limit > 200 { 200 } else { limit }
@@ -336,9 +353,11 @@ fn use_tool(me: i64, name: str, args: std.json.Value, mut told: Vec<str>) -> Opt
             .Some(.Ok(std.json.encode(Messages { place, thread, messages, older: from > 0 || (thread is .None && m.older) })))
         }
         "send_message" => {
+            // Otherwise a reply would go to the whole channel.
+            if !whole(args, "thread") { return .Some(.Err(NO_NUMBER)) }
             let to = text_in(args, "to")
             .Some(match speak(me, to, number_in(args, "thread"), text_in(args, "text"), mut told)? {
-                .Ok(id) => .Ok("Sent to $to as message $id.")
+                .Ok(said) => .Ok("Sent to $to as message ${said.num}.${if said.deaf.is_empty() { "" } else { " ${std.text.join(said.deaf, ", ")} won't be told of it: after $AMONG_AGENTS messages from agents, a person has to speak to them first." }}")
                 .Err(why) => .Err(why.clone())
             })
         }

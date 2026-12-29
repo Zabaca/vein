@@ -26,7 +26,7 @@ const MIGRATIONS: [sql.Migration; 2] = [
         INSERT INTO channels(name) VALUES('general'), ('random');
         """ },
     sql.Migration { version: 2, name: "agents", up: """
-        CREATE TABLE agents(person INTEGER PRIMARY KEY, owner INTEGER NOT NULL, key TEXT NOT NULL, last INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE agents(person INTEGER PRIMARY KEY, owner INTEGER NOT NULL, key TEXT NOT NULL, last INTEGER NOT NULL DEFAULT 0, alone INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE inbox(person INTEGER NOT NULL, n INTEGER NOT NULL, room INTEGER NOT NULL, num INTEGER NOT NULL, why TEXT NOT NULL, PRIMARY KEY(person, n));
         """ },
 ]
@@ -34,7 +34,8 @@ const MIGRATIONS: [sql.Migration; 2] = [
 // `num` counts the messages of one room, so that nobody learns from it how much is said in others. `root` is the message
 // that a reply is about, or 0. `seen` and `follows`: the last message that was on a person's screen, in a room and in a
 // thread they are part of. `drafts`: what a person typed last in a room or thread, one for all their windows. `agents`:
-// the people who are programs; `key` is empty once one is removed. `inbox`: what an agent hasn't confirmed yet, numbered by `last`.
+// the people who are programs; `key` is empty once one is removed. `inbox`: what an agent hasn't confirmed yet, numbered by `last`;
+// `alone` counts those from other agents since a person last spoke to it.
 
 fn first(rows: Vec<Number>) -> i64 { if rows.is_empty() { 0 } else { rows[0].n } }
 
@@ -408,12 +409,12 @@ pub layer Chat(): vein.server.Backend needs { sql.Db, chat.Api, std.sys.Clock } 
         .Some(move r)
     }
 
-    fn connect(mut visit: vein.Visit) -> Option<str> fails { vein.Failed } {
+    fn connect(mut visit: vein.Visit) -> Option<vein.server.Welcome> fails { vein.Failed } {
         if visit.path != "/agent" { return .None }
         let me = agent_of(visit) catch { _ => fail vein.Failed {} }
         if me == 0 { return .None }
         visit.watch("person $me")
-        .Some("")
+        .Some(vein.server.Welcome { who: "$me" })
     }
 
     fn news(visit: vein.Visit, mut known: str) -> Option<Vec<str>> fails { vein.Failed } { words(visit, mut known) catch { _ => fail vein.Failed {} } }

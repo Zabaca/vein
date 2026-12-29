@@ -230,6 +230,8 @@ pub struct Model {
     /// The name of an agent being added, and the agent once it is there, until its key has been taken note of.
     pub adding_agent: Option<str> = .None
     pub added: Option<NewAgent> = .None
+    /// `key` or `remove`: the button that was pressed once, and does it when pressed again.
+    pub sure: str = ""
     pub notice: str = ""
 }
 
@@ -425,7 +427,7 @@ fn conversation(m: Model, direct: bool, mut page: vein.Page) -> html.Html {
         <p class="empty">Nothing here yet. Say something.</p>
         """ }
     let own = if !m.mine { html.Html.empty() } else { vein"""
-        <button @click=${Msg.NewKey}>New key</button><button @click=${Msg.RemoveAgent}>Remove</button>
+        <button @click=${Msg.NewKey}>${if m.sure == "key" { "Stop the old key?" } else { "New key" }}</button><button @click=${Msg.RemoveAgent}>${if m.sure == "remove" { "Remove it?" } else { "Remove" }}</button>
         """ }
     let earlier: Vec<html.Html> = m.earlier.map { p => vein"""
         <a class="older fresh" href="$at/t/${"${p.id}"}">New replies to “${p.text}”</a>
@@ -575,8 +577,9 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.AddAgent => { m.notice = ""; m.adding = .None; m.adding_agent = if m.adding_agent is .None { .Some("") } else { .None } }
             Msg.Agent => m.adding_agent = .Some(ev.value.clone())
             Msg.NewAgent => { m.notice = ""; Api.Ask.add_agent(mut ev, m.adding_agent ?? "") }
-            Msg.NewKey => if m.page is .Room { id, .. } { m.notice = ""; Api.Ask.new_key(mut ev, id) }
-            Msg.RemoveAgent => if m.page is .Room { id, .. } { m.notice = ""; Api.Ask.remove_agent(mut ev, id) }
+            // Both shut the agent out, so they take two presses.
+            Msg.NewKey => if m.sure != "key" { m.sure = "key" } else if m.page is .Room { id, .. } { m.sure = ""; m.notice = ""; Api.Ask.new_key(mut ev, id) }
+            Msg.RemoveAgent => if m.sure != "remove" { m.sure = "remove" } else if m.page is .Room { id, .. } { m.sure = ""; m.notice = ""; Api.Ask.remove_agent(mut ev, id) }
             Msg.Done => m.added = .None
             Msg.Add => { m.notice = ""; m.adding_agent = .None; m.adding = if m.adding is .None { .Some("") } else { .None } }
             Msg.Cancel => { m.notice = ""; m.adding = .None; m.adding_agent = .None }

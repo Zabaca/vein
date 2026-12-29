@@ -20,9 +20,17 @@ for (;;) {
     }
     ws.onclose = done
   })
-  // The key isn't good any more.
-  if (why.code === 1008) {
-    console.error('The chat hung up on this agent: it has a new key, or was removed.')
+  // A refused connection doesn't say why, so ask in a way that does.
+  const ask = () =>
+    fetch(new URL('/mcp', site), { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: '{"id":1,"method":"ping"}' })
+  const gone =
+    why.code === 1008 ||
+    (await ask().then(
+      r => r.status === 401,
+      () => false,
+    ))
+  if (gone) {
+    console.error('This key is not good any more: the agent has a new one, or was removed.')
     process.exit(1)
   }
   if (wait === 500) console.error('No connection. Trying again.')
