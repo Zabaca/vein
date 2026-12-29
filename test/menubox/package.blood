@@ -1,0 +1,7 @@
+/// A component in a package of its own, to show that one works from there. For tests only.
+Package {
+    name: "menubox"
+    src: "."
+    caps: []
+    deps: [Dep { name: "html", source: .Blood }, Dep { name: "vein" }]
+}

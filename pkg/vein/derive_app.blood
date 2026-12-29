@@ -31,11 +31,15 @@ priv fn build_msg(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
         std.meta.match_expr(mut b, m, arms)
     }
 
+    let kind = std.meta.str_lit(mut b, std.meta.def_info(s, s.target).path)
     let v = std.meta.param(mut b, 0u32)
     let t = std.meta.param(mut b, 1u32)
     let write = call(mut b, write_msg, [target], [std.meta.read_arg(v), std.meta.inout_arg(t)])
     let items: Vec<std.meta.Item> = [
-        std.meta.Item.Impl { trait_def: s.trait_def, self_type: target, fns: [std.meta.ImplFn { name: "saves", overflow: .Default, body: saves }] }
+        std.meta.Item.Impl { trait_def: s.trait_def, self_type: target, fns: [
+            std.meta.ImplFn { name: "saves", overflow: .Default, body: saves }
+            std.meta.ImplFn { name: "kind", overflow: .Default, body: kind }
+        ] }
         std.meta.Item.Impl { trait_def: hole, self_type: target, fns: [std.meta.ImplFn { name: "write", overflow: .Default, body: write }] }
     ]
     std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items }

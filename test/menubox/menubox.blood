@@ -1,0 +1,49 @@
+/// A menu that knows whether it is open and what has been typed in it, and tells the page what was chosen.
+namespace menubox
+
+@derive(std.Json, vein.Msg)
+pub enum Msg { Toggle, Typed, Pick(u64) }
+
+/// Each choice comes with the message of the page's that choosing it sends.
+@derive(std.Json)
+pub struct Props<O> {
+    pub label: str
+    pub choices: Vec<O>
+}
+
+pub struct Menu {
+    pub open: bool = false
+    pub typed: str = ""
+}
+
+impl<O: std.Json> vein.Component<Props<O>, Msg, O> for Menu {
+    fn start(p: Props<O>) -> Menu { Menu {} }
+
+    fn draw(c: Menu, p: Props<O>) -> html.Html {
+        let inside = if c.open {
+            let buttons: Vec<html.Html> = []
+            for i in 0..p.choices.len() {
+                buttons.push(vein"""
+                <button @click=${Msg.Pick(i)}>${"${i}"}</button>
+                """)
+            }
+            vein"""
+            <input aria-label="${p.label} filter" value="${c.typed}" @input=${Msg.Typed}>$buttons
+            """
+        } else { html.Html.empty() }
+        vein"""
+        <span><button @click=${Msg.Toggle}>${p.label}</button>$inside</span>
+        """
+    }
+
+    fn on(mut c: Menu, p: Props<O>, move msg: Msg, mut ev: vein.Event, mut page: vein.Tell<O>) {
+        match msg {
+            .Toggle => c.open = !c.open
+            .Typed => c.typed = ev.value.clone()
+            .Pick(i) => {
+                c.open = false
+                if i < p.choices.len() { page.tell(p.choices[i]) }
+            }
+        }
+    }
+}

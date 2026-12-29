@@ -1,0 +1,58 @@
+namespace probe
+
+/// Asks the app what the bridge would.
+fn ask(app: u64, op: u32, a: str, b: str) -> str {
+    let out = [0u8; 4096]
+    let (x, y) = (std.bytes.of_str(a), std.bytes.of_str(b))
+    let n = answer(op, app, x.view_of(), y.view_of(), mut out)
+    if n == 0 || op == 19 { return "" }
+    let got = answer(3, app, [], [], mut out)
+    std.text.from_utf8_slice(out[0..got]) catch { _ => "" }
+}
+
+fn menu(label: str) -> str { pair(vein.Msg.kind<menubox.Msg>(), std.json.encode(menubox.Props<Msg> { label: label.clone(), choices: [Msg.Chose(label.clone())] })) }
+fn pair(a: str, b: str) -> str {
+    let v: Vec<str> = [a.clone(), b.clone()]
+    std.json.encode(v)
+}
+fn send(app: u64, name: str, msg: menubox.Msg) -> str { ask(app, 18, name, pair(std.json.encode(msg), "")) }
+fn opened() -> u64 {
+    let none: [u8; 1] = [0u8; 1]
+    let out = [0u8; 1]
+    answer(0, 0, none[0..0], none[0..0], mut out)
+}
+
+test "each component keeps its own state for as long as it is on the page" {
+    let app = opened()
+    assert !ask(app, 17, "a", menu("A")).contains("<input")
+    let _ = ask(app, 17, "b", menu("B"))
+    assert send(app, "a", menubox.Msg.Toggle).contains("<input")
+    assert !ask(app, 17, "b", menu("B")).contains("<input")
+    // New props reach it, and leave it open.
+    let again = ask(app, 17, "a", menu("New"))
+    assert again.contains("New") && again.contains("<input")
+    let _ = ask(app, 19, "[\"b\"]", "")
+    assert !ask(app, 17, "a", menu("A")).contains("<input")
+}
+
+test "it tells the page the message the page handed over" {
+    let app = opened()
+    let _ = ask(app, 17, "a", menu("A"))
+    let answer = send(app, "a", menubox.Msg.Pick(0))
+    let got = std.json.decode<Vec<str>>(answer) catch { _ => [] }
+    assert got[1] == std.json.encode(Msg.Chose("A"))
+}
+
+test "a message for a component that has gone is dropped" {
+    let app = opened()
+    let _ = ask(app, 17, "a", menu("A"))
+    let _ = ask(app, 19, "[]", "")
+    assert send(app, "a", menubox.Msg.Toggle) == ""
+}
+
+test "the server draws each in its starting state" {
+    let m = Model { page: Page.Parts }
+    let html = html.Html.into_str(vein.whole<Model, Msg, Api.Reply>(m))
+    for part in ["data-v-c=\"top\"", "data-v-c=\"menu 1\"", "data-v-c=\"menu 2\"", ">Row 2</button></span></vein-c>"] { assert html.contains(part) }
+    assert !html.contains("<input aria-label=\"Top")
+}

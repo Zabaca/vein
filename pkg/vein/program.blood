@@ -37,6 +37,8 @@ pub struct Msg.Attrs { pub save: bool = false }
 @deriver(derive_msg, attrs: Msg.Attrs, outputs: ["default", "impl vein.Hole for {T}"], uses: [Hole, vein.write_msg])
 pub trait Msg {
     fn saves(m: Self) -> bool
+    /// The type's full name, which tells one component's messages from another's.
+    fn kind() -> str
 }
 
 pub struct Model.Attrs { pub server: bool = false }
@@ -96,6 +98,9 @@ priv const GOING: u32 = 13
 priv const MARK: u32 = 14
 priv const FILES: u32 = 15
 priv const SENDING: u32 = 16
+priv const PART: u32 = 17
+priv const PART_SEND: u32 = 18
+priv const KEEP: u32 = 19
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -212,6 +217,54 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
                 }
             }
             Model.restore(mut app.model, Model.state(m)) catch { _ => return MISFIT }
+        }
+        // An app that starts with `vein.run` has no line for any component.
+        PART => {
+            app.text = NO_LINE.clone()
+            return app.text.len()
+        }
+        _ => return MISFIT
+    }
+    DONE
+}
+
+/// [[vein.run]] for an app with components: `parts` has a [[vein.has]] line for each kind of them.
+///
+///     vein.run_with<Model, Msg, Api.Reply>(op, app, a, b, mut out) { (mut part: vein.Part<Msg>) -> () => vein.has(mut part, Menu {}) }
+pub fn run_with<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>(op: u32, handle: u64, a: [u8], b: [u8], mut out: [u8], parts: (mut Part<M>) -> ()) -> u64 {
+    if op != PART && op != PART_SEND && op != KEEP { return run<S, M, R>(op, handle, a, b, mut out) }
+    let .Some(app) = std.hot.try_box_take<App<S>>(handle) else { return 0 }
+    let answer = app.component<S, M>(op, a, b, parts)
+    std.hot.box_put<App<S>>(handle, move app)
+    answer
+}
+
+fn App.component<S: std.Storable, M: std.Json>(mut app: App<S>, op: u32, a: [u8], b: [u8], parts: (mut Part<M>) -> ()) -> u64 {
+    match op {
+        // The component named `a` is on the page; `b` is its kind and props. Its HTML.
+        PART => {
+            let got = read<Vec<str>>(b) ?? return 0
+            if got.len() != 2 { return 0 }
+            app.text = mount(mut app.parts, text(a) ?? return 0, got[0], got[1], parts)
+            return app.text.len()
+        }
+        // A message `b[0]`, with the value `b[1]`, for the component named `a`. 0 when it has gone, else its HTML and
+        // what it tells the page.
+        PART_SEND => {
+            let got = read<Vec<str>>(b) ?? return 0
+            if got.len() != 2 { return 0 }
+            let files = app.files.clone()
+            app.files.clear()
+            let answer = deliver(mut app.parts, text(a) ?? return 0, got[0], got[1], files, parts) ?? return 0
+            app.text = std.json.encode(answer)
+            return app.text.len()
+        }
+        // Only the components named in `a` are still on the page.
+        KEEP => {
+            let names = read<Vec<str>>(a) ?? return MISFIT
+            let left: Vec<Mounted> = []
+            let_go(app.parts, names, mut left, parts)
+            app.parts = move left
         }
         _ => return MISFIT
     }

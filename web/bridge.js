@@ -21,7 +21,10 @@ const OPEN = 0,
   GOING = 13,
   MARK = 14,
   FILES = 15,
-  SENDING = 16
+  SENDING = 16,
+  PART = 17,
+  PART_SEND = 18,
+  KEEP = 19
 const MISFIT = 1
 
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
@@ -88,9 +91,36 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
 
   // What is on the page now, list by list: the rows a note from the app can stand for.
   const rows = new Map()
-  // Answers whether a new `autofocus` element took the focus.
-  function render() {
-    const n = run(HTML)
+  // Components: each `vein-c` is patched apart from the page. `given` has what each was last drawn from.
+  let given = new WeakMap()
+  function parts() {
+    const names = new Set()
+    // Live, so that one a component puts inside itself comes up too.
+    const all = root.getElementsByTagName('vein-c')
+    for (let i = 0; i < all.length; i++) {
+      const host = all[i],
+        name = host.getAttribute('data-v-c'),
+        from = JSON.stringify([host.getAttribute('data-v-k'), host.getAttribute('data-v-p')])
+      if (names.has(name)) {
+        console.error(`Vein: two components are named "${name}". Give each its own name in vein.put.`)
+        host.textContent = `Vein: two components are named "${name}".`
+        continue
+      }
+      names.add(name)
+      if (given.get(host) === from) continue
+      given.set(host, from)
+      fill_part(host, read(run(PART, name, from)))
+    }
+    run(KEEP, JSON.stringify([...names]))
+  }
+  function fill_part(host, html) {
+    draft(html)
+    children(host, tpl.content)
+  }
+
+  // Answers whether a new `autofocus` element took the focus. With `part`, only that component is patched, not the page.
+  function render(part) {
+    const n = part ? 1 : run(HTML)
     if (!n) return
     const focused = document.activeElement,
       row = root.contains(focused) && focused.closest('[data-v-key]')
@@ -101,13 +131,17 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     lost = false
     rendering = true
     try {
-      draft(read(n - 1))
-      children(root, tpl.content)
-      // A row the app left out isn't where it was, as when the element around its list was replaced.
-      if (lost) {
-        draft(read(run(HTML, 'whole') - 1))
+      if (part) fill_part(...part)
+      else {
+        draft(read(n - 1))
         children(root, tpl.content)
+        // A row the app left out isn't where it was, as when the element around its list was replaced.
+        if (lost) {
+          draft(read(run(HTML, 'whole') - 1))
+          children(root, tpl.content)
+        }
       }
+      parts()
     } finally {
       rendering = false
       drawn = []
@@ -129,9 +163,18 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     // Moving an element drops its focus in browsers without moveBefore.
     if (focused !== document.activeElement && focused?.isConnected && root.contains(focused)) focused.focus({ preventScroll: true })
   }
+  // A message for the component whose element is `host`. What it tells the page goes on from there.
+  function tell(host, msg, value, picked) {
+    if (picked.length) run(FILES, JSON.stringify(picked.map(name)))
+    const got = read(run(PART_SEND, host.getAttribute('data-v-c'), JSON.stringify([msg, value])))
+    if (!got) return // it has gone
+    const [html, ...told] = JSON.parse(got)
+    render([host, html])
+    for (const m of told) send(m)
+  }
   function send(msg, value = '', typing = false, picked = []) {
     if (picked.length) run(FILES, JSON.stringify(picked.map(name)))
-    run(SEND, msg, value)
+    if (run(SEND, msg, value) === MISFIT) console.error(`Vein: the page has no message ${msg}. A component must tell one of the page’s own.`)
     render()
     if (server && run(SAVES, msg)) keep(msg, value, typing)
     for (const c of JSON.parse(text(CALLS) || '[]')) {
@@ -417,8 +460,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     turn++
     leaving = false
     files.clear()
+    // Components start afresh on another page.
+    run(KEEP, '[]')
+    for (const host of root.querySelectorAll('vein-c')) host.replaceChildren()
+    given = new WeakMap()
     run(GOING)
     const taken = fill(VISIT, d) && render()
+    // The page may draw as before, and then nothing has asked for its components again.
+    parts()
     listen()
     scrollTo(0, y ?? 0)
     // The title takes the focus, so that a screen reader says where this is, unless the page has a field for it. On a
@@ -457,13 +506,21 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         if (type === 'submit' || name === key) ev.preventDefault()
         const from = type === 'submit' ? [...ev.target.elements] : [ev.target],
           picked = type === 'submit' || type === 'change' ? from.flatMap(f => [...(f.files ?? [])]) : []
-        send(el.getAttribute(name), type === 'keydown' && name !== key ? ev.key : (from[0]?.value ?? ''), type === 'input', picked)
+        const msg = el.getAttribute(name),
+          value = type === 'keydown' && name !== key ? ev.key : (from[0]?.value ?? ''),
+          host = el.closest('vein-c')
+        if (host) tell(host, msg, value, picked)
+        else send(msg, value, type === 'input', picked)
         // So that picking the same file again is a change too. One in a form stays for the form to send.
         if (type === 'change' && picked.length && !ev.target.form?.closest('[data-v-submit]')) ev.target.value = ''
         return
       }
     })
-  reorder(root, (el, key) => send(el.getAttribute('data-v-reorder'), key))
+  reorder(root, (el, key) => {
+    const host = el.closest('vein-c')
+    if (host) tell(host, el.getAttribute('data-v-reorder'), key, [])
+    else send(el.getAttribute('data-v-reorder'), key)
+  })
   // What was typed into the server's page before the app was here to hear it.
   const early = []
   if (server) {
@@ -495,7 +552,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
 // `@reorder` on a handle inside a keyed row. Dragging it by mouse or finger, or pressing up and down on it,
 // reports the key of the row whose place this one takes. The app reorders its own list; this only asks.
 function reorder(root, ask) {
-  const rowsOf = list => [...list.children].filter(r => keyOf(r) !== null)
+  const rowsOf = list => [...list.children].filter(r => r.hasAttribute('data-v-key'))
   root.addEventListener('keydown', ev => {
     const el = ev.target.closest?.('[data-v-reorder]'),
       row = el?.closest('[data-v-key]')
@@ -573,7 +630,8 @@ function reorder(root, ask) {
   })
 }
 
-const keyOf = n => (n.nodeType === 1 ? n.getAttribute('data-v-key') : null)
+// A component is told from its neighbours by its name.
+const keyOf = n => (n.nodeType === 1 ? (n.getAttribute('data-v-key') ?? (n.nodeName === 'VEIN-C' ? `\0${n.getAttribute('data-v-c')}` : null)) : null)
 // JSX's rule: whitespace that spans a line break is layout of the source, not content.
 const layout = s => s.includes('\n') && !s.trim()
 const blank = n => n.nodeType === 3 && layout(n.data)
@@ -973,6 +1031,8 @@ function node(have, want) {
     for (const { name } of [...have.attributes]) if (!want.hasAttribute(name)) have.removeAttribute(name)
   // Patched from HTML, so what was set on it as a row no longer says what it has.
   rowsOn.delete(have)
+  // Its inside is the component's own.
+  if (have.nodeName === 'VEIN-C') return
   if (have.nodeName === 'INPUT') sync(have, want)
   if (have.nodeName === 'TEXTAREA') {
     if (have.value !== want.value) have.value = want.value

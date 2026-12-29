@@ -96,6 +96,68 @@ Measured on a slow machine, so compare the columns and not the size of the numbe
 
 Changing every tenth row and replacing every row are still slower than in React. Most of that is the bridge making and filling the elements; the rest is the app drawing the rows as HTML in WebAssembly.
 
+## Components
+
+A component is a piece of a page with state and messages of its own, such as a menu that knows whether it is open:
+
+```blood
+@derive(std.Json, vein.Msg)
+pub enum Msg { Toggle, Pick(u64) }
+
+/// What the page gives it. Each choice comes with the page's own message for it.
+@derive(std.Json)
+pub struct Props<O> { pub label: str, pub choices: Vec<O> }
+
+pub struct Menu { pub open: bool = false }
+
+impl<O: std.Json> vein.Component<Props<O>, Msg, O> for Menu {
+    fn start(p: Props<O>) -> Menu { Menu {} }
+
+    fn draw(c: Menu, p: Props<O>) -> html.Html {
+        let choices: Vec<html.Html> = []
+        for i in 0..(if c.open { p.choices.len() } else { 0 }) {
+            choices.push(vein"""
+                <button @click=${Msg.Pick(i)}>${"${i}"}</button>
+                """)
+        }
+        vein"""
+        <span><button @click=${Msg.Toggle}>${p.label}</button>$choices</span>
+        """
+    }
+
+    fn on(mut c: Menu, p: Props<O>, move msg: Msg, mut ev: vein.Event, mut page: vein.Tell<O>) {
+        match msg {
+            .Toggle => c.open = !c.open
+            .Pick(i) => {
+                c.open = false
+                if i < p.choices.len() { page.tell(p.choices[i]) }
+            }
+        }
+    }
+}
+```
+
+Putting one on a page is one line, in `draw` or in a row of `page.each`. The name tells it from the others:
+
+```blood
+${vein.put("sort", Menu {}, Props<app.Msg> { label: "Sort", choices: [app.Msg.ByName, app.Msg.ByDate] })}
+```
+
+Each kind of component also has one line where the app starts, with `vein.run_with` in place of `vein.run`:
+
+```blood
+vein.run_with<Model, Msg, vein.NoReply>(op, app, a, b, mut out) { (mut part: vein.Part<Msg>) -> () => vein.has(mut part, Menu {}) }
+```
+
+Without it, the component's place on the page says that the line is missing.
+
+- A component keeps its state for as long as its name is on the page, through redraws, reorders and new data from the server. On another page it starts afresh.
+- When only its state changes, only it is drawn and patched. The server draws it as `start` makes it.
+- Its props are sent through JSON. New ones reach a component that is already there.
+- What it tells the page are the page's own messages, and the compiler checks that on the `vein.has` line.
+- Each kind needs an enum of messages of its own.
+- A component in another package works the same: [`test/menubox`](test/menubox/menubox.blood) is one.
+
 ## Server functions
 
 Declare what only the server can do, as in [`examples/todo/api.blood`](examples/todo/api.blood):
@@ -324,7 +386,7 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 - A list redraws only the rows that changed if it uses `page.each`. Any other part of the page is redrawn on every change.
 - Everyone who opens the todo example shares one list.
 - After a save the server still reads the page's data to check that the browser has it right. If another device changed something, all of it is sent again, not only what differs, to every open page that shows it.
-- Components with their own state don't exist yet.
+- A component can't call server functions yet, or have content of the page placed inside it.
 - Live pages are for one server process: a second one wouldn't hear of the first one's changes.
 - If the server can't be reached, a link leads to the browser's own error page.
 - A mistake in the app's code restarts the process it is in: [see above](#when-the-app-has-a-mistake).

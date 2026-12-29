@@ -4,6 +4,6 @@ Package {
     src: "."
     entry: "probe.root"
     caps: []
-    deps: [Dep { name: "html", source: .Blood }, Dep { name: "vein" }]
+    deps: [Dep { name: "html", source: .Blood }, Dep { name: "vein" }, Dep { name: "menubox" }]
     ffi: Ffi { symbols: ["vein"] }
 }

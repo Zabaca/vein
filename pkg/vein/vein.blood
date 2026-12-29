@@ -44,4 +44,5 @@ pub struct App<S> {
     /// For the next message.
     priv files: Vec<File> = []
     priv text: str = ""
+    priv parts: Vec<Mounted> = []
 }
