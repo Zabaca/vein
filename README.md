@@ -160,6 +160,74 @@ Without it, the component's place on the page says that the line is missing.
 - Each kind needs an enum of messages of its own.
 - A component in another package works the same: [`test/menubox`](test/menubox/menubox.blood) is one.
 
+### Content from the page
+
+A dialog or a set of tabs wraps something of the page's. `vein.put_with` hands it over, and the component says where it goes with `vein.slot()`:
+
+```blood
+${vein.put_with("rename", Dialog {}, DialogProps { label: "Rename", done: m.renames }, vein"""
+    <form @submit=${Msg.Rename}><input autofocus value="${m.name}" @input=${Msg.Named}> <button>Save</button></form>
+    """)}
+```
+
+```blood
+// In the dialog's `draw`, while it is open.
+vein"""
+<div role="dialog" aria-modal="true" aria-label="${p.label}" @dismiss=${DialogMsg.Close}>
+  ${vein.slot()}
+  <button @click=${DialogMsg.Close}>Close</button>
+</div>
+"""
+```
+
+- The page draws the content, with its own messages: a click in it reaches the page, not the component. It may hold other components.
+- While the component draws no slot, the content is not on the page, and components in it start afresh when it is back.
+- A component has one slot, and can't pass what it was given on to a component inside it.
+- The page can't send a component a message. To have a dialog shut after a save, give it a number that the page counts up, as `done` here, and keep the number it had when it opened.
+
+[`test/probe/page/widgets.blood`](test/probe/page/widgets.blood) has this dialog, and the field below.
+
+### Calling the server
+
+A component calls [server functions](#server-functions) as a page does, and gets the answers itself. It names the service's `Reply` as a fourth type and takes it in `reply`. Here is a field with suggestions:
+
+```blood
+impl vein.Component<str, SearchMsg, app.Msg, Api.Reply> for Search {
+    // `start`, and a `draw` with the field and what was found.
+
+    fn on(mut c: Search, label: str, move msg: SearchMsg, mut ev: vein.Event, mut page: vein.Tell<app.Msg>) {
+        match msg {
+            .Typed => {
+                c.typed = ev.value.clone()
+                Api.Ask.search(mut ev, c.typed.clone())
+            }
+            // ..
+        }
+    }
+
+    fn reply(mut c: Search, label: str, move r: Api.Reply, mut page: vein.Tell<app.Msg>) {
+        match r {
+            // Answers can come in any order.
+            .Search { q, value } => if q == c.typed { c.found = move value }
+            .SearchFailed { q } => if q == c.typed { c.broke = true }
+            _ => ()
+        }
+    }
+}
+```
+
+- A call goes at once. It waits for no other call, only for the saves the page made before it.
+- An answer for a component that has gone is dropped.
+- If what the call changed shows on the page, the page fetches it.
+
+### Focus, Escape and clicks outside
+
+None of this needs a script of the app's own, and it works in the page's own templates too.
+
+- `@dismiss=${...}` sends its message on Escape and on a click outside the element. Put it on an element that is only there while it is open. With several open, Escape takes the one with the focus, or else the newest.
+- An element with `autofocus` takes the focus when it appears. When what was open goes, and the focus with it, the focus returns to what opened it.
+- An element with `aria-modal="true"` keeps the focus inside while it is there: Tab goes round.
+
 ## Server functions
 
 Declare what only the server can do, as in [`examples/todo/api.blood`](examples/todo/api.blood):
@@ -403,7 +471,7 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 - A list redraws only the rows that changed if it uses `page.each`. Any other part of the page is redrawn on every change.
 - Everyone who opens the todo example shares one list.
 - After a save the server still reads the page's data to check that the browser has it right. If another device changed something, all of it is sent again, not only what differs, to every open page that shows it.
-- A component can't call server functions yet, or have content of the page placed inside it.
+- The page can't send a component a message, or give one content with more than one slot.
 - Live pages are for one server process: a second one wouldn't hear of the first one's changes.
 - If the server can't be reached, a link leads to the browser's own error page.
 - A mistake in the app's code restarts the process it is in: [see above](#when-the-app-has-a-mistake).

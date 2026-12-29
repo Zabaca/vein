@@ -102,6 +102,7 @@ priv const PART: u32 = 17
 priv const PART_SEND: u32 = 18
 priv const KEEP: u32 = 19
 priv const ROWS: u32 = 20
+priv const PART_REPLY: u32 = 21
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -169,6 +170,8 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             Model.restore(mut next, kept) catch { _ => return MISFIT }
             Program.moved(mut next, app.model)
             app.model = move next
+            // Drawn anew even if it looks the same: what components had on the page before has been taken off it.
+            app.html = ""
             app.sure = kept.clone()
             app.taken.clear()
         }
@@ -240,7 +243,7 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
 ///
 ///     vein.run_with<Model, Msg, Api.Reply>(op, app, a, b, mut out) { (mut part: vein.Part<Msg>) -> () => vein.has(mut part, Menu {}) }
 pub fn run_with<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>(op: u32, handle: u64, a: [u8], b: [u8], mut out: [u8], parts: (mut Part<M>) -> ()) -> u64 {
-    if op != PART && op != PART_SEND && op != KEEP { return run<S, M, R>(op, handle, a, b, mut out) }
+    if op != PART && op != PART_SEND && op != PART_REPLY && op != KEEP { return run<S, M, R>(op, handle, a, b, mut out) }
     let .Some(app) = std.hot.try_box_take<App<S>>(handle) else { return 0 }
     let answer = app.component<S, M>(op, a, b, parts)
     std.hot.box_put<App<S>>(handle, move app)
@@ -253,17 +256,25 @@ fn App.component<S: std.Storable, M: std.Json>(mut app: App<S>, op: u32, a: [u8]
         PART => {
             let got = read<Vec<str>>(b) ?? return 0
             if got.len() != 2 { return 0 }
-            app.text = mount(mut app.parts, text(a) ?? return 0, got[0], got[1], parts)
+            app.text = mount(mut app.parts, mut app.mounted, text(a) ?? return 0, got[0], got[1], parts)
             return app.text.len()
         }
-        // A message `b[0]`, with the value `b[1]`, for the component named `a`. 0 when it has gone, else its HTML and
-        // what it tells the page.
+        // A message `b[0]`, with the value `b[1]`, for the component named `a`. 0 when it has gone, else its HTML, its
+        // number, what it asks of the server and what it tells the page.
         PART_SEND => {
             let got = read<Vec<str>>(b) ?? return 0
             if got.len() != 2 { return 0 }
             let files = app.files.clone()
             app.files.clear()
             let answer = deliver(mut app.parts, text(a) ?? return 0, got[0], got[1], files, parts) ?? return 0
+            app.text = std.json.encode(answer)
+            return app.text.len()
+        }
+        // The call `b[1]` of the component named `a`, then number `b[0]`, ended as `b[2]`. Answers as `PART_SEND`.
+        PART_REPLY => {
+            let got = read<Vec<str>>(b) ?? return 0
+            if got.len() != 3 { return 0 }
+            let answer = answered(mut app.parts, text(a) ?? return 0, got[0], got[1], got[2], parts) ?? return 0
             app.text = std.json.encode(answer)
             return app.text.len()
         }

@@ -1,0 +1,98 @@
+/// A dialog and a field with suggestions, for `dialogs.mjs`.
+namespace probe
+
+@derive(std.Json, vein.Msg)
+pub enum DialogMsg { Open, Close }
+
+@derive(std.Json)
+pub struct DialogProps {
+    pub label: str
+    /// How often the page has saved what is in it: it shuts when that moves on.
+    pub done: u64
+}
+
+pub struct Dialog {
+    pub open: bool = false
+    /// `done` as it was when it opened.
+    pub since: u64 = 0
+}
+
+impl vein.Component<DialogProps, DialogMsg, Msg> for Dialog {
+    fn start(p: DialogProps) -> Dialog { Dialog {} }
+
+    fn draw(c: Dialog, p: DialogProps) -> html.Html {
+        let shown = if c.open && c.since == p.done {
+            vein"""
+            <div role="dialog" aria-modal="true" aria-label="${p.label}" @dismiss=${DialogMsg.Close}>
+              ${vein.slot()}
+              <button type="button" @click=${DialogMsg.Close}>Close</button>
+            </div>
+            """
+        } else { html.Html.empty() }
+        vein"""
+        <span><button @click=${DialogMsg.Open}>${p.label}</button>$shown</span>
+        """
+    }
+
+    fn on(mut c: Dialog, p: DialogProps, move msg: DialogMsg, mut ev: vein.Event, mut page: vein.Tell<Msg>) {
+        match msg {
+            .Open => { c.open = true; c.since = p.done }
+            .Close => c.open = false
+        }
+    }
+}
+
+@derive(std.Json, vein.Msg)
+pub enum SearchMsg { Typed, Pick(u64), Shut }
+
+pub struct Search {
+    pub typed: str = ""
+    pub found: Vec<str> = []
+    pub broke: bool = false
+}
+
+impl vein.Component<str, SearchMsg, Msg, Api.Reply> for Search {
+    fn start(label: str) -> Search { Search {} }
+
+    fn draw(c: Search, label: str) -> html.Html {
+        let found: Vec<html.Html> = []
+        for i in 0..c.found.len() {
+            found.push(vein"""
+                <li><button type="button" @click=${SearchMsg.Pick(i)}>${c.found[i]}</button></li>
+                """)
+        }
+        // Only there while there is something to shut.
+        let shut: Option<html.Attr> = if c.found.is_empty() { .None } else { .Some(vein.on("dismiss", SearchMsg.Shut)) }
+        let broke = if c.broke { "No answer" } else { "" }
+        vein"""
+        <div $shut><input aria-label="$label" value="${c.typed}" @input=${SearchMsg.Typed}><ul>$found</ul><p>$broke</p></div>
+        """
+    }
+
+    fn on(mut c: Search, label: str, move msg: SearchMsg, mut ev: vein.Event, mut page: vein.Tell<Msg>) {
+        match msg {
+            .Typed => {
+                c.typed = ev.value.clone()
+                c.broke = false
+                if c.typed.is_empty() { c.found = [] } else { Api.Ask.search(mut ev, c.typed.clone()) }
+            }
+            .Pick(i) => {
+                if i < c.found.len() {
+                    c.typed = c.found[i].clone()
+                    page.tell(Msg.Chose(c.typed.clone()))
+                }
+                c.found = []
+            }
+            .Shut => c.found = []
+        }
+    }
+
+    fn reply(mut c: Search, label: str, move r: Api.Reply, mut page: vein.Tell<Msg>) {
+        match r {
+            // Answers can come in any order: only that for what is in the field now counts.
+            .Search { q, value } => if q == c.typed { c.found = move value }
+            .SearchFailed { q } => if q == c.typed { c.broke = true; c.found = [] }
+            _ => ()
+        }
+    }
+}

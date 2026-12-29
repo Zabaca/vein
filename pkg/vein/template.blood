@@ -429,8 +429,8 @@ pub fn begin(holes: u64, static_bytes: u64) -> Template {
     t
 }
 
-priv const EVENTS: [str; 9] = [
-    "click", "input", "change", "submit", "blur", "reorder", "keydown", "keydown.enter", "keydown.escape",
+priv const EVENTS: [str; 10] = [
+    "click", "input", "change", "submit", "blur", "reorder", "keydown", "keydown.enter", "keydown.escape", "dismiss",
 ]
 
 fn Template.emit(mut b: Template, chunk: str) {

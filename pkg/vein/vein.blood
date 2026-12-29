@@ -45,4 +45,6 @@ pub struct App<S> {
     priv files: Vec<File> = []
     priv text: str = ""
     priv parts: Vec<Mounted> = []
+    /// How many components have been started.
+    priv mounted: u64 = 0
 }

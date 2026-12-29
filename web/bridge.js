@@ -2,6 +2,7 @@
 const enc = new TextEncoder(),
   dec = new TextDecoder()
 // What the browser fires, and the name an app writes. focusout is blur that reaches the root.
+// `@dismiss` is none of these: see `layers`.
 const EVENTS = { click: 'click', input: 'input', change: 'change', submit: 'submit', keydown: 'keydown', focusout: 'blur' }
 
 // What `vein.run` can be asked, and what it answers; `program.blood` has the same numbers.
@@ -25,7 +26,8 @@ const OPEN = 0,
   PART = 17,
   PART_SEND = 18,
   KEEP = 19,
-  ROWS = 20
+  ROWS = 20,
+  PART_REPLY = 21
 const MISFIT = 1
 
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
@@ -132,15 +134,36 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         continue
       }
       names.add(name)
-      if (given.get(host) === from) continue
-      given.set(host, from)
-      fill_part(host, read(run(PART, name, from)))
+      // Content the server drew, or that came with the component just now.
+      if (!held.has(host)) {
+        const content = slot_of(host)
+        if (content) held.set(host, content)
+      }
+      if (given.get(host) !== from) {
+        given.set(host, from)
+        fill_part(host, read(run(PART, name, from)))
+      }
+      put_content(host)
     }
+    // One that has left the page, as in content that isn't shown, starts afresh if it comes back.
+    for (const host of mounted) if (!root.contains(host)) given.delete(host)
+    mounted = [...all]
     run(KEEP, JSON.stringify([...names]))
   }
+  let mounted = []
   function fill_part(host, html) {
     draft(html)
     children(host, tpl.content)
+  }
+  // Moves the content a component holds to where it drew `vein.slot`, if it isn't there. The slot of a component inside
+  // it is that one's.
+  function put_content(host) {
+    const content = held.get(host),
+      gap = content && [...host.getElementsByTagName('vein-s')].find(s => !s.hasAttribute('data-v-s') && s.closest('vein-c') === host)
+    if (!gap) return
+    if (!root.contains(content)) fresh = content.querySelector('[autofocus]') ?? fresh
+    content.setAttribute('style', gap.getAttribute('style'))
+    gap.replaceWith(content)
   }
 
   // Answers whether a new `autofocus` element took the focus. With `part`, only that component is patched, not the page.
@@ -171,31 +194,103 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       rendering = false
       drawn = []
     }
-    // A new `autofocus` element takes the focus. If the focused one was replaced, what replaced it in its row does.
+    // One in content that isn't shown can't have it.
+    if (fresh?.checkVisibility?.() === false) fresh = null
+    const { came, gone } = settle_layers(focused)
+    // A dialog that has just opened takes the focus, if nothing in it asked for it.
+    const dialog = came.findLast(el => el.matches(MODAL))
+    if (dialog && !dialog.contains(fresh) && !dialog.contains(document.activeElement)) fresh = first_in(dialog)
+    // A new `autofocus` element takes the focus. When what was open has gone and the focus with it, it goes back to
+    // what opened that. If the focused one was replaced, what replaced it in its row takes it.
+    const back =
+      !fresh && (!document.activeElement || document.activeElement === document.body)
+        ? gone.flatMap(l => l.openers).find(o => o.isConnected && o !== document.body)
+        : null
     const next =
       fresh ??
+      back ??
       (row?.isConnected && !focused.isConnected
         ? up.find(n => n.isConnected)?.querySelector('button, input, select, textarea, a[href]')
         : null)
-    const asked = next !== null && next === fresh
+    const asked = next !== null && next !== undefined && next === fresh
     fresh = null
     if (next) {
       next.focus({ preventScroll: true })
-      if (next.nodeName === 'INPUT') next.select()
-      if (next.nodeName === 'TEXTAREA') next.setSelectionRange(next.value.length, next.value.length)
+      if (next !== back) {
+        if (next.nodeName === 'INPUT') next.select()
+        if (next.nodeName === 'TEXTAREA') next.setSelectionRange(next.value.length, next.value.length)
+      }
       return asked
     }
     // Moving an element drops its focus in browsers without moveBefore.
     if (focused !== document.activeElement && focused?.isConnected && root.contains(focused)) focused.focus({ preventScroll: true })
   }
-  // A message for the component whose element is `host`. What it tells the page goes on from there.
+  // What is open over the page, the newest last: elements with `@dismiss` or `aria-modal="true"`. Each has where the
+  // focus was when it came, and behind that where it was for what had brought that, to go back to.
+  let layers = [],
+    pressed = null // the last thing clicked: some browsers don't give a button the focus
+  function settle_layers(before) {
+    const now = [...root.querySelectorAll(`[data-v-dismiss], ${MODAL}`)],
+      gone = layers.filter(l => !now.includes(l.el)).reverse()
+    layers = layers.filter(l => now.includes(l.el))
+    const came = now.filter(el => !layers.some(l => l.el === el))
+    if (came.length) {
+      const opener = before && before !== document.body ? before : pressed,
+        under = gone[0] ?? layers.findLast(l => l.el.contains(opener))
+      const openers = [opener, ...(under?.openers ?? [])].filter(Boolean)
+      for (const el of came) layers.push({ el, openers })
+    }
+    return { came, gone }
+  }
+  function dismiss(el) {
+    const host = owner(el),
+      msg = el.getAttribute('data-v-dismiss')
+    if (host) tell(host, msg, '', [])
+    else send(msg)
+  }
+  const dialog_open = () => layers.findLast(l => l.el.matches(MODAL))
+  // The component an element is part of, or null for the page's own. Content in a slot is its giver's.
+  function owner(el) {
+    for (let n = el; n && n !== root; n = n.parentElement) {
+      if (n.nodeName === 'VEIN-S') n = n.parentElement.closest('vein-c')
+      else if (n.nodeName === 'VEIN-C') return n
+    }
+    return null
+  }
+  // A message for the component whose element is `host`.
   function tell(host, msg, value, picked) {
     if (picked.length) run(FILES, JSON.stringify(picked.map(name)))
-    const got = read(run(PART_SEND, host.getAttribute('data-v-c'), JSON.stringify([msg, value])))
+    heard(host, run(PART_SEND, host.getAttribute('data-v-c'), JSON.stringify([msg, value])))
+  }
+  // What a component did: draws it, sends the page what it tells it, and asks the server what it asks.
+  function heard(host, n) {
+    const got = read(n)
     if (!got) return // it has gone
-    const [html, ...told] = JSON.parse(got)
+    const [html, id, calls, ...told] = JSON.parse(got)
     render([host, html])
     for (const m of told) send(m)
+    const part = { name: host.getAttribute('data-v-c'), id }
+    for (const c of JSON.parse(calls)) {
+      const has = files_of(c)
+      if (has.length && server) upload(c, has, part)
+      else ask(part, c)
+    }
+  }
+  // A component's call goes at once, so that it waits for no other, only for the saves that were made before it.
+  async function ask(part, c, as = c, sent = [], from = here) {
+    const save = waiting.findLast(w => !w.call)
+    if (save) await new Promise(go => (save.after ??= []).push(go))
+    const away = () => from !== here
+    const d =
+      typeof call === 'function'
+        ? { answer: await call(as, id => files.get(id)?.blob) }
+        : await hit(call, { path: from, call: as, files: sent }, away() ? '' : me)
+    reply(c, d?.answer, part)
+    // What it changed, the page may show.
+    if (!server || !d) return
+    if (away()) follow()
+    else if (d.to) visit(d.to)
+    else if (d.gone || (d.at && d.at !== text(MARK))) follow()
   }
   function send(msg, value = '', typing = false, picked = []) {
     if (picked.length) run(FILES, JSON.stringify(picked.map(name)))
@@ -204,7 +299,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     render()
     if (server && run(SAVES, msg)) keep(msg, value, typing)
     for (const c of JSON.parse(text(CALLS) || '[]')) {
-      const has = [...files.keys()].filter(id => c.args.some(a => a.includes(`"${id}"`)))
+      const has = files_of(c)
       if (has.length && server) upload(c, has)
       else waiting.push({ call: c })
     }
@@ -219,13 +314,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     files.set(file.id, { file, blob })
     return file
   }
+  const files_of = c => [...files.keys()].filter(id => c.args.some(a => a.includes(`"${id}"`)))
   // Sends a call's files, then the call, with each file under the id the server gave it. Saves go on meanwhile.
   const sending = new Set()
   function progress() {
     run(SENDING, JSON.stringify([...sending]))
     render()
   }
-  async function upload(c, has) {
+  async function upload(c, has, part) {
     const path = here,
       items = has.map(id => ({ ...files.get(id), to: null, now: { path: path.split('?')[0], file: files.get(id).file, sent: 0 } }))
     for (const i of items) sending.add(i.now)
@@ -235,9 +331,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     progress()
     if (items.some(i => !i.to)) {
       for (const i of items) if (i.to) giveUp(i.to)
-      return reply(c, null)
+      return reply(c, null, part)
     }
     const args = c.args.map(a => items.reduce((a, i) => a.replaceAll(`"${i.file.id}"`, `"${i.to}"`), a))
+    if (part) return ask(part, c, { ...c, args }, items.map(i => i.to), path)
     waiting.push({ call: c, as: { ...c, args }, files: items.map(i => i.to), from: path })
     post()
   }
@@ -262,8 +359,15 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     }
     return to ?? null
   }
-  function reply(c, answer) {
-    run(REPLY, JSON.stringify(c), answer ? JSON.stringify(answer) : '')
+  // With `part`, the call was a component's, and its answer is that one's alone.
+  function reply(c, answer, part) {
+    const got = answer ? JSON.stringify(answer) : ''
+    if (part) {
+      const host = [...root.getElementsByTagName('vein-c')].find(h => h.getAttribute('data-v-c') === part.name)
+      if (host) heard(host, run(PART_REPLY, part.name, JSON.stringify([part.id, JSON.stringify(c), got])))
+      return
+    }
+    run(REPLY, JSON.stringify(c), got)
     render()
   }
   // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice.
@@ -314,7 +418,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       stale = false
     do {
       while (waiting.length) {
-        const { call: c, as = c, files: sent = [], from: path = here, msg, value } = waiting[0],
+        const entry = waiting[0],
+          { call: c, as = c, files: sent = [], from: path = here, msg, value } = entry,
           // Its files took so long that another page is open. The server isn't told who asks, or it would take this for
           // the page the call came from; what it answers about that page is of no use here.
           away = path !== here
@@ -324,6 +429,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
             ? { answer: await call(c, id => files.get(id)?.blob) }
             : await hit(call, { path, call: as, files: sent }, away ? '' : me)
         waiting.shift()
+        for (const go of entry.after ?? []) go()
         if (away) {
           reply(c, d?.answer)
           behind = true
@@ -490,6 +596,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     run(KEEP, '[]')
     for (const host of root.querySelectorAll('vein-c')) host.replaceChildren()
     given = new WeakMap()
+    held = new WeakMap()
     run(GOING)
     const taken = fill(VISIT, d) && render()
     // The page may draw as before, and then nothing has asked for its components again.
@@ -534,7 +641,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
           picked = type === 'submit' || type === 'change' ? from.flatMap(f => [...(f.files ?? [])]) : []
         const msg = el.getAttribute(name),
           value = type === 'keydown' && name !== key ? ev.key : (from[0]?.value ?? ''),
-          host = el.closest('vein-c')
+          host = owner(el)
         if (host) tell(host, msg, value, picked)
         else send(msg, value, type === 'input', picked)
         // So that picking the same file again is a change too. One in a form stays for the form to send.
@@ -542,8 +649,65 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         return
       }
     })
+  // A click outside what is open dismisses it, after the click has done what it does. The newest goes first, and with it
+  // those under it that are beside it, not around it: one dialog at a time. Where the click went down counts too: a
+  // selection that is dragged out of a box is no click outside it.
+  let down = [],
+    outside = []
+  const dismissable = el => el?.isConnected && el.hasAttribute('data-v-dismiss')
+  document.addEventListener('pointerdown', ev => (down = ev.composedPath()), true)
+  document.addEventListener(
+    'click',
+    ev => {
+      pressed = ev.target.closest?.('button, a[href], input, select, textarea, summary, [tabindex]') ?? pressed
+      outside = []
+      for (const { el } of layers.toReversed()) {
+        const inside = ev.composedPath().includes(el) || (ev.detail && down.includes(el))
+        if (inside || !dismissable(el) || outside.some(o => el.contains(o))) break
+        outside.push(el)
+        if (el.matches(MODAL)) break
+      }
+    },
+    true,
+  )
+  document.addEventListener('click', () => {
+    for (const el of outside.splice(0)) if (dismissable(el)) dismiss(el)
+  })
+  // Escape dismisses the one the focus is in, or else the newest. A dialog waits for what has opened over it.
+  // Which one is settled as the key goes down: the app's own handler may close something before we hear of it.
+  let escaped = null
+  document.addEventListener(
+    'keydown',
+    () => {
+      const within = layers.findLast(l => l.el.contains(document.activeElement))?.el
+      escaped = within && !within.matches(MODAL) && dismissable(within) ? within : layers.at(-1)?.el
+    },
+    true,
+  )
+  document.addEventListener('keydown', ev => {
+    // One that the app has a use for, as with `@keydown.escape`, is left to it.
+    if (ev.defaultPrevented || ev.isComposing) return
+    if (ev.key === 'Escape' && dismissable(escaped)) {
+      ev.preventDefault()
+      dismiss(escaped)
+    }
+    const dialog = ev.key === 'Tab' && dialog_open()?.el
+    if (!dialog) return
+    const all = tabbable(dialog),
+      at = all.indexOf(document.activeElement),
+      end = ev.shiftKey ? 0 : all.length - 1
+    // Only at the ends: between them the browser knows the way.
+    if (at >= 0 && at !== end) return
+    ev.preventDefault()
+    ;(all.at(ev.shiftKey ? -1 : 0) ?? dialog).focus()
+  })
+  // A dialog keeps the focus, but for what has opened over it since.
+  document.addEventListener('focusin', ev => {
+    const dialog = !rendering && dialog_open()
+    if (dialog && !layers.slice(layers.indexOf(dialog)).some(l => l.el.contains(ev.target))) first_in(dialog.el).focus()
+  })
   reorder(root, (el, key) => {
-    const host = el.closest('vein-c')
+    const host = owner(el)
     if (host) tell(host, el.getAttribute('data-v-reorder'), key, [])
     else send(el.getAttribute('data-v-reorder'), key)
   })
@@ -656,9 +820,29 @@ function reorder(root, ask) {
   })
 }
 
-// A component is told from its neighbours by its name.
+const MODAL = '[aria-modal="true"]'
+const tabbable = el =>
+  [...el.querySelectorAll('a[href], button, input, select, textarea, summary, iframe, [contenteditable], [tabindex]')].filter(
+    e => !e.disabled && e.tabIndex >= 0 && (e.checkVisibility?.({ visibilityProperty: true }) ?? true),
+  )
+// What takes the focus in `el`: what asks for it, the first that can have it, or else `el` itself.
+function first_in(el) {
+  const first = el.querySelector('[autofocus]') ?? tabbable(el)[0]
+  if (!first && !el.hasAttribute('tabindex')) el.tabIndex = -1
+  return first ?? el
+}
+
+// The content each component holds, by its element: a `vein-s`, which the page's draws patch. It is on the page where the
+// component drew `vein.slot`, and kept aside while it draws none.
+let held = new WeakMap()
+// The content that came with a component's element, as the app drew it.
+const slot_of = host => [...host.getElementsByTagName('vein-s')].find(s => s.getAttribute('data-v-s') === host.getAttribute('data-v-c'))
+
+// A component is told from its neighbours by its name, and the content it holds from what is around it.
 const keyOf = n =>
-  n.nodeType === 1 ? (n.getAttribute('data-v-key') ?? (n.nodeName === 'VEIN-C' ? `\0${n.getAttribute('data-v-c')}` : null)) : null
+  n.nodeType !== 1
+    ? null
+    : (n.getAttribute('data-v-key') ?? (n.nodeName === 'VEIN-C' ? `\0${n.getAttribute('data-v-c')}` : n.nodeName === 'VEIN-S' ? '\x01' : null))
 // JSX's rule: whitespace that spans a line break is layout of the source, not content.
 const layout = s => s.includes('\n') && !s.trim()
 const blank = n => n.nodeType === 3 && layout(n.data)
@@ -960,6 +1144,19 @@ function children(from, to) {
   }
 }
 
+// Patches the content a component holds to what `want`, its element as drawn anew, brings.
+function give(host, want) {
+  const next = slot_of(want)
+  let content = held.get(host) ?? slot_of(host)
+  if (!next) {
+    content?.replaceChildren()
+    return held.delete(host)
+  }
+  if (content) children(content, next)
+  else strip((content = next))
+  held.set(host, content)
+}
+
 // Readies new elements: takes out layout and notes, makes the rows sent as values, and records the lists in them.
 function strip(n, pre = n.nodeName === 'PRE') {
   if (n.nodeName === 'TEXTAREA') return // here a line break is content, and in all of a `pre`
@@ -1004,13 +1201,15 @@ function node(have, want) {
     if (have.data !== want.data) have.data = want.data
     return
   }
+  // A slot as a component drew it: what is in the one on the page is the giver's.
+  if (have.nodeName === 'VEIN-S') return have.setAttribute('style', want.getAttribute('style'))
   for (const { name, value } of want.attributes) if (have.getAttribute(name) !== value) have.setAttribute(name, value)
   if (have.attributes.length !== want.attributes.length)
     for (const { name } of [...have.attributes]) if (!want.hasAttribute(name)) have.removeAttribute(name)
   // Patched from HTML, so what was set on it as a row no longer says what it has.
   rowsOn.delete(have)
-  // Its inside is the component's own.
-  if (have.nodeName === 'VEIN-C') return
+  // Its inside is the component's own, but for the content it was given.
+  if (have.nodeName === 'VEIN-C') return give(have, want)
   if (have.nodeName === 'INPUT') sync(have, want)
   if (have.nodeName === 'TEXTAREA') {
     if (have.value !== want.value) have.value = want.value

@@ -2,7 +2,7 @@
 namespace probe
 
 @derive(std.Json, vein.Msg, Eq, Show)
-pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, @vein.Msg(save: true) Save }
+pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, @vein.Msg(save: true) Save }
 
 @derive(std.Json, Eq, Show)
 pub enum Page {
@@ -21,6 +21,8 @@ pub enum Page {
     Boom
     /// Components: one on its own and one in each row of a list.
     Parts
+    /// A dialog with the page's form in it, and two fields that ask the server.
+    Dialogs
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -31,6 +33,7 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/y" { return .Some(Page.Y) }
     if path == "/me" { return .Some(Page.Me) }
     if path == "/parts" { return .Some(Page.Parts) }
+    if path == "/dialogs" { return .Some(Page.Dialogs) }
     if path == "/boom" { return .Some(Page.Boom) }
     .None
 }
@@ -46,6 +49,8 @@ pub service Api {
     fn poke()
     /// Saves half of something and then makes a mistake that ends the program.
     fn crash(mut visit: vein.Visit) fails { vein.Failed }
+    /// The fruits with `q` in their name. It fails for `fail`.
+    fn search(mut visit: vein.Visit, q: str) -> Vec<str> fails { vein.Failed }
 }
 
 /// A row with a hole of every kind, for `rows.mjs`, which says what is in it.
@@ -135,6 +140,9 @@ pub struct Model {
     chosen: str = ""
     renewed: u64 = 0
     swapped: bool = false
+    /// What the form in the dialog holds, and how often it has been saved.
+    name: str = "Ada"
+    renames: u64 = 0
     /// With any, the page is a list of these.
     rows: Vec<Odd> = []
 }
@@ -201,6 +209,24 @@ impl vein.Program<Msg, Api.Reply> for Model {
                 <button @click=${Msg.Renew}>Renew</button> <button @click=${Msg.Swap}>Swap</button> <button @click=${Msg.Save}>Save</button></main>
                 """
             }
+            Page.Dialogs => {
+                let menu = menubox.Props<Msg> { label: "Kind", choices: [Msg.Chose("kind")] }
+                let form = vein"""
+                    <form @submit=${Msg.Rename}>
+                      <input autofocus aria-label="Name" value="${m.name}" @input=${Msg.Named}>
+                      <button>Save</button>
+                    </form>
+                    <button type="button" @click=${Msg.Renew}>Renew</button> <b id="renewed">${"${m.renewed}"}</b>
+                    ${vein.put("kind", menubox.Menu {}, menu)}
+                    """
+                let dialog = DialogProps { label: "Rename", done: m.renames }
+                vein"""
+                <aside><h1>Dialogs</h1>${vein.put_with("rename", Dialog {}, dialog, form)}
+                ${vein.put("first", Search {}, "First")}
+                ${vein.put("second", Search {}, "Second")}
+                <p id="chosen">${m.chosen}</p> <p id="name">${m.name}</p> <button>Elsewhere</button></aside>
+                """
+            }
             Page.Boom => vein"""
                 <article><h1>Boom</h1></article>
                 """
@@ -214,7 +240,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
             }
         }
         vein"""
-        <nav><a href="/">Home</a> <a href="/write">Write</a> <a href="/plain">Plain</a> <a href="/x">X</a> <a href="/boom">Boom</a> <a href="/parts">Parts</a></nav>$shown
+        <nav><a href="/">Home</a> <a href="/write">Write</a> <a href="/plain">Plain</a> <a href="/x">X</a> <a href="/boom">Boom</a> <a href="/parts">Parts</a> <a href="/dialogs">Dialogs</a></nav>$shown
         """
     }
 
@@ -232,6 +258,8 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.Chose(what) => m.chosen = move what
             Msg.Renew => m.renewed += 1
             Msg.Swap => m.swapped = !m.swapped
+            Msg.Named => m.name = ev.value.clone()
+            Msg.Rename => m.renames += 1
             // Only the server keeps something, so what it answers is new to the page.
             Msg.Save => ()
             Msg.Rows => m.rows = std.json.decode<Vec<Odd>>(ev.value) catch { _ => return }
@@ -251,7 +279,11 @@ impl vein.Program<Msg, Api.Reply> for Model {
 pub fn run(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 { answer(op, app, a, b, mut out) }
 
 fn answer(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 {
-    vein.run_with<Model, Msg, Api.Reply>(op, app, a, b, mut out) { (mut part: vein.Part<Msg>) -> () => vein.has(mut part, menubox.Menu {}) }
+    vein.run_with<Model, Msg, Api.Reply>(op, app, a, b, mut out) { (mut part: vein.Part<Msg>) -> () =>
+        vein.has(mut part, menubox.Menu {})
+        vein.has(mut part, Dialog {})
+        vein.has(mut part, Search {})
+    }
 }
 
 pub fn root() {}

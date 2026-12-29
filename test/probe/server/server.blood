@@ -85,6 +85,15 @@ layer Live(): probe.Api needs { Store } {
     fn peek(mut visit: vein.Visit) { visit.unchanged() }
     fn poke() {}
     fn crash(mut visit: vein.Visit) fails { vein.Failed } { Store.crash(visitor(visit)) }
+    fn search(mut visit: vein.Visit, q: str) -> Vec<str> fails { vein.Failed } {
+        visit.unchanged()
+        if q == "fail" { fail vein.Failed {} }
+        let found: Vec<str> = []
+        for fruit in ["apple", "apricot", "banana", "cherry", "grape"] {
+            if fruit.contains(q) { found.push(fruit.clone()) }
+        }
+        found
+    }
 }
 
 layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {

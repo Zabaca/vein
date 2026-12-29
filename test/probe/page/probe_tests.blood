@@ -40,7 +40,7 @@ test "it tells the page the message the page handed over" {
     let _ = ask(app, 17, "a", menu("A"))
     let answer = send(app, "a", menubox.Msg.Pick(0))
     let got = std.json.decode<Vec<str>>(answer) catch { _ => [] }
-    assert got[1] == std.json.encode(Msg.Chose("A"))
+    assert got[3] == std.json.encode(Msg.Chose("A"))
 }
 
 test "a message for a component that has gone is dropped" {
@@ -48,6 +48,41 @@ test "a message for a component that has gone is dropped" {
     let _ = ask(app, 17, "a", menu("A"))
     let _ = ask(app, 19, "[]", "")
     assert send(app, "a", menubox.Msg.Toggle) == ""
+}
+
+fn part_of(label: str) -> str { pair(vein.Msg.kind<SearchMsg>(), std.json.encode(label.clone())) }
+fn said(answer: str) -> Vec<str> { std.json.decode<Vec<str>>(answer) catch { _ => [] } }
+/// Types `text` in the field `name`, and answers what it then holds: its HTML, number and calls.
+fn type_in(app: u64, name: str, text: str) -> Vec<str> { said(ask(app, 18, name, pair(std.json.encode(SearchMsg.Typed), text))) }
+/// Answers the field's search for `q` with `found`, as the server would.
+fn found(app: u64, name: str, number: str, q: str, found: str) -> str {
+    let call = std.json.encode(vein.Call { op: "search", args: [std.json.encode(q.clone())] })
+    let answer = std.json.encode(vein.Answer { kind: "ok", body: found.clone() })
+    let all: Vec<str> = [number.clone(), call, answer]
+    ask(app, 21, name, std.json.encode(all))
+}
+
+test "a component's call gets its answer, and one that has gone drops it" {
+    let app = opened()
+    let _ = ask(app, 17, "a", part_of("A"))
+    let _ = ask(app, 17, "b", part_of("B"))
+    let a = type_in(app, "a", "ap")
+    assert a[2].contains("\"search\"")
+    let b = type_in(app, "b", "che")
+    assert found(app, "b", b[1], "che", "[\"cherry\"]").contains("cherry")
+    assert found(app, "a", a[1], "ap", "[\"apple\"]").contains("apple")
+    // Another takes its place under the same name: the answer was not meant for it.
+    let _ = ask(app, 19, "[\"b\"]", "")
+    assert found(app, "a", a[1], "ap", "[\"apple\"]") == ""
+    let _ = ask(app, 17, "a", part_of("A"))
+    assert found(app, "a", a[1], "ap", "[\"apple\"]") == ""
+}
+
+test "content the page gives is in the server's page, out of sight while its component draws no slot" {
+    let m = Model { page: Page.Dialogs }
+    let html = html.Html.into_str(vein.whole<Model, Msg, Api.Reply>(m))
+    assert html.contains("<vein-s data-v-s=\"rename\" style=\"display:none\"><form ")
+    assert !html.contains("role=\"dialog\"")
 }
 
 test "the server draws each in its starting state" {

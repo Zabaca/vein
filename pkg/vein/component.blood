@@ -3,14 +3,21 @@
 /// [[vein.put]] writes `<vein-c>` into the HTML, with the component's name, kind and props, and its starting state
 /// drawn inside, which is all the server needs. The bridge asks the app for each one it finds on the page and patches
 /// its inside apart from the rest. The app keeps the state by name, and [[vein.has]] is how it gets back to the types.
+///
+/// Content the page gives one ([[vein.put_with]]) is the page's own, in a `<vein-s>` where [[vein.slot]] says: the page
+/// patches its inside, the component leaves it be, and what happens in it goes to the page.
 namespace vein
 
 /// A struct with state of its own. `P` is what the page gives it, `M` its messages and `O` what it tells the page.
-pub trait Component<P, M, O> {
+/// One that calls server functions names their `Api.Reply` as `R`.
+pub trait Component<P, M, O, R = NoReply> {
     fn start(p: P) -> Self
     fn draw(c: Self, p: P) -> html.Html
     /// Changes its own state, and tells the page what the page asked to hear: `page.tell(p.yes)`.
     fn on(mut c: Self, p: P, move msg: M, mut ev: Event, mut page: Tell<O>)
+    /// How a server function it called ended. The answer is its own: the page doesn't get it, and it is dropped when
+    /// the component has gone.
+    fn reply(mut c: Self, p: P, move r: R, mut page: Tell<O>) {}
 }
 
 /// What a component sends the page, as the page's own messages.
@@ -23,13 +30,45 @@ pub fn Tell.tell<O: std.Json>(mut page: Tell<O>, msg: O) { page.told.push(std.js
 
 /// Puts a component on the page: `${vein.put("sort", Menu {}, props)}`. `name` tells it from the page's others and is
 /// used once on a page. The value only says which component: its state starts from `start`.
-pub fn put<C: Component<P, M, O>, P: std.Json, M: Msg + std.Json, O: std.Json>(name: str, which: C, props: P) -> html.Html {
-    let inner = Component.draw(Component.start<C>(props), props)
+pub fn put<C: Component<P, M, O, R>, P: std.Json, M: Msg + std.Json, O: std.Json, R: Reply>(name: str, which: C, props: P) -> html.Html {
+    let inner = html.Html.into_str(Component.draw(Component.start<C>(props), props))
+    host(name, Msg.kind<M>(), std.json.encode(props), filled(move inner, name, .None))
+}
+
+/// [[vein.put]] with content of the page's for the component to place where its `draw` has [[vein.slot]]. The content is
+/// drawn by the page, with the page's messages: a click in it reaches the page.
+///
+///     ${vein.put_with("edit", Dialog {}, props, vein"""<form @submit=${Msg.Rename}>..</form>""")}
+pub fn put_with<C: Component<P, M, O, R>, P: std.Json, M: Msg + std.Json, O: std.Json, R: Reply>(name: str, which: C, props: P, move content: html.Html) -> html.Html {
+    let inner = html.Html.into_str(Component.draw(Component.start<C>(props), props))
+    host(name, Msg.kind<M>(), std.json.encode(props), filled(move inner, name, .Some(html.Html.into_str(move content))))
+}
+
+priv const SLOT: str = "<vein-s style=\"display:contents\"></vein-s>"
+
+/// Where a component's `draw` places the content the page gave it: at most once. Not drawn, as in a dialog that is
+/// shut, the content is not on the page.
+pub fn slot() -> html.Html { html.Html.raw_trusted(SLOT.clone()) }
+
+/// `inner` with `content` in its slot. Without a slot in it, content waits out of sight, for a later draw to have one.
+fn filled(move inner: str, name: str, move content: Option<str>) -> str {
+    let open = html.Html.into_str(html"<i ${html.attr("data-v-s", name)}>")
+    let mark: str = open[2..open.len() - 1].clone()
+    let i = inner.find(SLOT) catch { _ => inner.len() }
+    if i == inner.len() && content is .None { return inner }
+    let shown = if i < inner.len() { "contents" } else { "none" }
+    let after = if i < inner.len() { i + SLOT.len() } else { i }
+    let body = content ?? ""
+    "${inner[0..i]}<vein-s$mark style=\"display:$shown\">$body</vein-s>${inner[after..inner.len()]}"
+}
+
+fn host(name: str, kind: str, props: str, move inner: str) -> html.Html {
     let id = html.attr("data-v-c", name)
-    let kind = html.attr("data-v-k", Msg.kind<M>())
-    let given = html.attr("data-v-p", std.json.encode(props))
+    let of = html.attr("data-v-k", kind)
+    let given = html.attr("data-v-p", props)
+    let body = html.Html.raw_trusted(move inner)
     vein"""
-    <vein-c $id $kind $given style="display:contents">$inner</vein-c>
+    <vein-c $id $of $given style="display:contents">$body</vein-c>
     """
 }
 
@@ -44,6 +83,10 @@ pub struct Part<O> {
     priv msg: Option<str> = .None
     priv value: str = ""
     priv files: Vec<File> = []
+    /// A server function it called and how that ended, each as JSON.
+    priv call: Option<(str, str)> = .None
+    /// What it asks of the server now.
+    priv calls: Vec<Call> = []
     /// Lets the state go.
     priv drop: bool = false
     priv claimed: u64 = 0
@@ -51,7 +94,7 @@ pub struct Part<O> {
 }
 
 /// The line each kind of component has in the app's `run`: `vein.has(mut part, Menu {})`.
-pub fn has<C: Component<P, M, O> + std.Storable, P: std.Json, M: Msg + std.Json, O: std.Json>(mut part: Part<O>, which: C) {
+pub fn has<C: Component<P, M, O, R> + std.Storable, P: std.Json, M: Msg + std.Json, O: std.Json, R: Reply>(mut part: Part<O>, which: C) {
     if part.kind != Msg.kind<M>() { return }
     part.claimed += 1
     // A second line for the same messages has nothing left to do.
@@ -71,6 +114,8 @@ pub fn has<C: Component<P, M, O> + std.Storable, P: std.Json, M: Msg + std.Json,
         .Some(at) => std.hot.try_box_take<C>(at) ?? Component.start<C>(p)
         .None => Component.start<C>(p)
     }
+    // A call whose answer it couldn't read.
+    let unread: Option<str> = .None
     if part.msg is .Some(sent) {
         // One that doesn't fit was meant for what had this name before.
         try {
@@ -78,12 +123,32 @@ pub fn has<C: Component<P, M, O> + std.Storable, P: std.Json, M: Msg + std.Json,
             let ev = Event { value: part.value.clone(), files: part.files.clone() }
             let page = Tell<O> {}
             Component.on(mut c, p, move m, mut ev, mut page)
-            // Server functions from a component are still to come: better to stop than to drop the call.
-            assert ev.calls.is_empty()
+            for call in ev.calls {
+                if (try Reply.read<R>(call, Answer.failed())) is .Ok(_) {
+                    part.calls.push(call.clone())
+                } else {
+                    unread = .Some(call.op.clone())
+                }
+            }
             part.told = page.told.clone()
         } catch { _ => () }
     }
-    part.html = html.Html.into_str(Component.draw(c, p))
+    if part.call is .Some(ended) {
+        try {
+            let call = std.json.decode<Call>(ended.0)?
+            let got = std.json.decode<Answer>(ended.1) catch { _ => Answer.failed() }
+            // An answer this page can't read is no answer.
+            let r = Reply.read<R>(call, got) catch { _ => Reply.read<R>(call, Answer.failed())? }
+            let page = Tell<O> {}
+            Component.reply(mut c, p, move r, mut page)
+            part.told = page.told.clone()
+        } catch { _ => () }
+    }
+    part.html = if unread is .Some(op) {
+        "<b>Vein: this component calls `$op`, whose answer it can’t read. Name the service’s Reply as the fourth type of its vein.Component.</b>"
+    } else {
+        html.Html.into_str(Component.draw(c, p))
+    }
     part.state = .Some(std.hot.box_new<C>(move c))
 }
 
@@ -93,6 +158,8 @@ struct Mounted {
     kind: str
     state: u64
     props: str
+    /// Tells it from any other that has had its name, so that an answer meant for one that has gone is dropped.
+    id: u64
 }
 
 const NO_LINE: str = "<b>Vein: this component has no line in the app’s run. Add vein.has(mut part, ..) for it in vein.run_with.</b>"
@@ -106,7 +173,7 @@ fn find(all: Vec<Mounted>, name: str) -> Option<u64> {
 fn let_go<O: std.Json>(all: Vec<Mounted>, keep: Vec<str>, mut left: Vec<Mounted>, parts: (mut Part<O>) -> ()) {
     for m in all {
         if keep.contains(m.name) {
-            left.push(Mounted { name: m.name.clone(), kind: m.kind.clone(), state: m.state, props: m.props.clone() })
+            left.push(Mounted { name: m.name.clone(), kind: m.kind.clone(), state: m.state, props: m.props.clone(), id: m.id })
         } else {
             let part = Part<O> { kind: m.kind.clone(), state: .Some(m.state), drop: true }
             parts(mut part)
@@ -114,8 +181,9 @@ fn let_go<O: std.Json>(all: Vec<Mounted>, keep: Vec<str>, mut left: Vec<Mounted>
     }
 }
 
-/// The HTML of the component `name`, which is on the page with these props: started if it isn't there yet.
-fn mount<O: std.Json>(mut all: Vec<Mounted>, name: str, kind: str, props: str, parts: (mut Part<O>) -> ()) -> str {
+/// The HTML of the component `name`, which is on the page with these props: started, as number `next`, if it isn't
+/// there yet.
+fn mount<O: std.Json>(mut all: Vec<Mounted>, mut next: u64, name: str, kind: str, props: str, parts: (mut Part<O>) -> ()) -> str {
     let at = find(all, name)
     let state: Option<u64> = .None
     if at is .Some(i) {
@@ -132,20 +200,42 @@ fn mount<O: std.Json>(mut all: Vec<Mounted>, name: str, kind: str, props: str, p
     if part.claimed > 1 { return TWO_LINES.clone() }
     if part.state is .Some(s) {
         match find(all, name) {
-            .Some(i) => { all[i].kind = kind.clone(); all[i].state = s; all[i].props = props.clone() }
-            .None => all.push(Mounted { name: name.clone(), kind: kind.clone(), state: s, props: props.clone() })
+            .Some(i) => {
+                if all[i].kind != kind { next += 1; all[i].id = next }
+                all[i].kind = kind.clone()
+                all[i].state = s
+                all[i].props = props.clone()
+            }
+            .None => {
+                next += 1
+                all.push(Mounted { name: name.clone(), kind: kind.clone(), state: s, props: props.clone(), id: next })
+            }
         }
     }
     part.html.clone()
 }
 
-/// Gives the component `name` one of its messages. Answers its HTML and what it tells the page, or none when it has gone.
+/// Gives the component `name` one of its messages. Answers as [[asked]] does, or none when it has gone.
 fn deliver<O: std.Json>(mut all: Vec<Mounted>, name: str, msg: str, value: str, files: Vec<File>, parts: (mut Part<O>) -> ()) -> Option<Vec<str>> {
     let i = find(all, name) ?? return .None
     let part = Part<O> { kind: all[i].kind.clone(), state: .Some(all[i].state), props: all[i].props.clone(), msg: .Some(msg.clone()), value: value.clone(), files: files.clone() }
-    parts(mut part)
-    if part.state is .Some(s) { all[i].state = s }
-    let out: Vec<str> = [part.html.clone()]
-    for told in part.told { out.push(told.clone()) }
-    .Some(move out)
+    .Some(asked(mut all, i, move part, parts))
+}
+
+/// Gives the component `name`, if it is still number `id`, how a call of its ended.
+fn answered<O: std.Json>(mut all: Vec<Mounted>, name: str, id: str, call: str, answer: str, parts: (mut Part<O>) -> ()) -> Option<Vec<str>> {
+    let i = find(all, name) ?? return .None
+    if "${all[i].id}" != id { return .None }
+    let part = Part<O> { kind: all[i].kind.clone(), state: .Some(all[i].state), props: all[i].props.clone(), call: .Some((call.clone(), answer.clone())) }
+    .Some(asked(mut all, i, move part, parts))
+}
+
+/// Its HTML, its number, what it asks of the server, and what it tells the page.
+fn asked<O: std.Json>(mut all: Vec<Mounted>, i: u64, move part: Part<O>, parts: (mut Part<O>) -> ()) -> Vec<str> {
+    let p = move part
+    parts(mut p)
+    if p.state is .Some(s) { all[i].state = s }
+    let out: Vec<str> = [p.html.clone(), "${all[i].id}", std.json.encode(p.calls)]
+    for told in p.told { out.push(told.clone()) }
+    out
 }
