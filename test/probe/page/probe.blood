@@ -2,7 +2,7 @@
 namespace probe
 
 @derive(std.Json, vein.Msg, Eq, Show)
-pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash }
+pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows }
 
 @derive(std.Json, Eq, Show)
 pub enum Page {
@@ -45,6 +45,56 @@ pub service Api {
     fn crash(mut visit: vein.Visit) fails { vein.Failed }
 }
 
+/// A row with a hole of every kind, for `rows.mjs`, which says what is in it.
+@derive(std.Json, Eq, Hash)
+pub struct Odd {
+    id: u64
+    /// What else the row holds.
+    kind: u64
+    a: str
+    b: str
+    on: bool
+}
+
+impl vein.Row for Odd {
+    fn draw(r: Odd) -> html.Html {
+        let more = match r.kind {
+            1 => vein"""
+                <b title="${r.b}">${r.a}</b>
+                """
+            2 => vein"""
+                ${r.a}
+                """
+            3 => vein"""
+                <svg viewBox="0 0 1 1"><text data-a="${r.a}">${r.b}</text></svg>
+                """
+            // These go the old way.
+            4 => vein"""
+                <textarea>\n${r.b}</textarea>
+                """
+            5 => html.Html.raw_trusted("<!--note--><i>&nbsp;&middot;</i>")
+            6 => vein"""
+                <ul><li ${vein.key("in")}>${r.a}</li></ul>
+                """
+            7 => vein"""
+                <i data-n=${r.id}>${r.a}</i>
+                """
+            _ => html.Html.empty()
+        }
+        vein"""
+        <li ${vein.key("${r.id}")} class="${r.a}" title='row ${r.a}'>
+          <a href="${r.a}">${r.b}</a> <a href="/p/${r.b}?q=${r.a}">“${r.a}” &amp; ${r.b}.</a>
+          <img src="${r.b}" alt="${r.a}">
+          <input value="${r.a}" ${html.flag("readonly", r.on)}><input type="checkbox" ${html.flag("checked", r.on)}>
+          <span>${r.a}</span><span>
+            ${r.b}
+          </span><em>${if r.on { "✓" } else { "" }}</em>
+          <div>$more</div>
+        </li>
+        """
+    }
+}
+
 @derive(vein.Model)
 pub struct Model {
     @vein.Model(server: true)
@@ -66,6 +116,8 @@ pub struct Model {
     entered: u64 = 0
     /// What was said of a call that failed.
     broke: str = ""
+    /// With any, the page is a list of these.
+    rows: Vec<Odd> = []
 }
 
 impl vein.Program<Msg, Api.Reply> for Model {
@@ -74,6 +126,13 @@ impl vein.Program<Msg, Api.Reply> for Model {
     fn title(m: Model) -> str { "Probe" }
 
     fn draw(m: Model, mut page: vein.Page) -> html.Html {
+        if !m.rows.is_empty() {
+            let rows: Vec<Odd> = []
+            for r in m.rows { rows.push(Odd { id: r.id, kind: r.kind, a: r.a.clone(), b: r.b.clone(), on: r.on }) }
+            return vein"""
+                <ul>${page.each("odd", move rows)}</ul>
+                """
+        }
         // Each kind of page has an element of its own, so that going from one to another brings new fields.
         let shown = match m.page {
             Page.Home => vein"""
@@ -124,6 +183,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.Peek => Api.Ask.peek(mut ev)
             Msg.Poke => Api.Ask.poke(mut ev)
             Msg.Crash => Api.Ask.crash(mut ev)
+            Msg.Rows => m.rows = std.json.decode<Vec<Odd>>(ev.value) catch { _ => return }
         }
     }
 

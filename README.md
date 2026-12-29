@@ -70,14 +70,31 @@ impl vein.Row for Line {
 
 A row equal to one drawn last time isn't drawn, parsed or compared with the page again. A row can only draw from its own fields, so it can't go stale.
 
+A row that did change isn't parsed as HTML either, as long as it is an ordinary template. The browser learns once where its texts and attribute values are. A new row is then a copy of that, and on a row that is there only what differs is set, as text or as an attribute's value. Nothing has to be written for this, and nested templates are fine.
+
+Some rows go the old way, parsed and compared with what is on the page. It looks the same, only slower:
+
+- **For that change only:** a row where a condition just added or removed an element or an attribute, such as `html.flag`.
+- **Always:** a row that isn't one element with a `vein.key`, or has inside it
+  - a keyed list;
+  - a `textarea`, `select`, `pre`, `details`, `dialog`, `iframe`, `script`, `style`, `template`, `noscript`, `contenteditable` or custom element;
+  - a comment, as raw HTML may bring;
+  - an attribute value without quotes (`data-n=${n}`);
+  - text written straight into a table or a table row, outside its cells.
+- **Always, with the rest of the page:** the rows of a list straight inside an `svg`, `math` or `table` element. In a `tbody` they go the new way.
+
 The todo example with 1,000 rows, against the same app in React 19, in milliseconds (`bun run test` measures it):
 
 | | Vein | React |
 |---|---|---|
-| Type a letter in the add box | 0.1 | 0.1 |
-| Change every tenth row | 2.5 | 0.9 |
-| Reverse the list | 17 | 17 |
-| Replace every row | 27 | 22 |
+| Type a letter in the add box | 0.8 | 1.3 |
+| Change every tenth row | 15 | 11 |
+| Reverse the list | 232 | 224 |
+| Replace every row | 315 | 273 |
+
+Measured on a slow machine, so compare the columns and not the size of the numbers: a virtual x86-64 Linux machine with 2 CPUs and 4 GB, headless Chromium 156. The two apps take turns, and each figure is the middle one of five runs.
+
+Changing every tenth row and replacing every row are still slower than in React. Most of that is the bridge making and filling the elements; the rest is the app drawing the rows as HTML in WebAssembly.
 
 ## Server functions
 

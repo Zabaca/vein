@@ -81,6 +81,7 @@ const together = [
   ['live.mjs'],
   ['files.mjs'],
   ['counter.mjs'],
+  ['rows.mjs'],
   ['sockets.mjs'],
   ['probe.mjs'],
 ]

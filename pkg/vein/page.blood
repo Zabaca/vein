@@ -35,7 +35,8 @@ struct Drawn {
 }
 
 // The notes, which `bridge.js` reads: `<!--vein:2-->` starts list 2, and `<!--vein=5,3-->` stands for three rows
-// of it, from the sixth as they were after the last draw.
+// of it, from the sixth as they were after the last draw. A row that is drawn comes between `<!--vein+-->` and
+// `<!--vein.-->`, for the bridge to set what changed in it without parsing it.
 
 /// Draws `rows` in order. `name` tells this list from the page's others, and is used once in a draw.
 pub fn Page.each<K: Row + std.Eq + std.Hash + std.Storable>(mut page: Page, name: str, move rows: Vec<K>) -> html.Html {
@@ -82,7 +83,11 @@ pub fn Page.each<K: Row + std.Eq + std.Hash + std.Storable>(mut page: Page, name
         if count > 0 { out.push("<!--vein=$first,$count-->") }
         first = from
         count = if from < old.len() { 1 } else { 0 }
-        if count == 0 { out.push(html.Html.as_str(Row.draw(rows[i]))) }
+        if count == 0 {
+            out.push("<!--vein+-->")
+            out.push(html.Html.as_str(Row.draw(rows[i])))
+            out.push("<!--vein.-->")
+        }
     }
     if count > 0 { out.push("<!--vein=$first,$count-->") }
     if head < rows.len() || head < old.len() { page.changed = true }

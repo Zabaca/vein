@@ -221,8 +221,7 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
 priv fn copy(s: str, mut out: [u8]) -> u64 {
     let n = s.len()
     if out.len() < n { return 0 }
-    for i in 0..n { out[i] = s.byte(i) }
-    n
+    std.slice.copy_bytes(mut out, s)
 }
 
 priv fn text(bytes: [u8]) -> Option<str> { .Some(std.text.from_utf8_slice(bytes) catch { _ => return .None }) }
