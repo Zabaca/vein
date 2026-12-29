@@ -490,6 +490,9 @@ aside .name {
   border-radius: 12px;
   background: var(--bg);
 }
+.card h2 {
+  outline: 0;
+}
 .card p {
   margin: 4px 0 12px;
   color: var(--dim);

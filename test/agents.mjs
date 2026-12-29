@@ -3,7 +3,7 @@
 import { rmSync } from 'fs'
 import { connect } from 'net'
 import { chromium } from 'playwright'
-import { command, root } from '../tools/blood.mjs'
+import { command } from '../tools/blood.mjs'
 import { out } from './lib.mjs'
 
 const cwd = out + '/chat',
@@ -211,8 +211,9 @@ c = await listen(claude)
 await c.hears('while you were away')
 ok('also after the server was restarted', c.heard.length === 3)
 
-// the script
-const p = Bun.spawn(['bun', root + '/examples/chatweb/listen.mjs', u], {
+// the script, as the page tells an agent to get it
+await Bun.write(cwd + '/listen-copy.mjs', await fetch(u + '_vein/files/listen.mjs'))
+const p = Bun.spawn(['bun', cwd + '/listen-copy.mjs', u], {
   env: { ...process.env, CHAT_KEY: claude },
   stdout: 'pipe',
   stderr: 'pipe',

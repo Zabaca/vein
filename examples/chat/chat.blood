@@ -458,7 +458,11 @@ pub fn invitation(a: NewAgent) -> str {
     To read, write and make channels, use the chat's MCP server. In Claude Code:
     claude mcp add --transport http chat ${a.site}/mcp --header "Authorization: Bearer ${a.key}"
 
-    To hear messages as they come, keep a WebSocket open to ${a.site}/agent with the header "Authorization: Bearer ${a.key}". You hear direct messages, @${a.name}, and replies in threads you are in, each as a line of JSON. Answer with {"type":"send","to":"#general","text":"..."}, using the "to" and "thread" of the message. Once you have dealt with message n, send {"type":"got","n":n}, or it comes again the next time you connect.
+    To hear messages as they come, run this and watch what it prints, one line of JSON for each message:
+    curl -o listen.mjs ${a.site}/_vein/files/listen.mjs
+    CHAT_KEY=${a.key} bun listen.mjs ${a.site}
+
+    Or do it yourself: keep a WebSocket open to ${a.site}/agent with the header "Authorization: Bearer ${a.key}". You hear direct messages, @${a.name}, and replies in threads you are in, each as a line of JSON. Answer with {"type":"send","to":"#general","text":"..."}, using the "to" and "thread" of the message. Once you have dealt with message n, send {"type":"got","n":n}, or it comes again the next time you connect.
     """
 }
 
