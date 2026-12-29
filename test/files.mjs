@@ -47,7 +47,8 @@ const shot = await p.screenshot({ clip: { x: 0, y: 0, width: 80, height: 60 } })
       .repeat(Math.ceil(n / 65536))
       .slice(0, n),
   picture = n => Buffer.concat([shot, Buffer.from(noise(n), 'latin1')]),
-  pick = (buffer, name = 'cat.png', mimeType = 'image/png') => input.setInputFiles({ name, mimeType, buffer })
+  // Handing 10 MB to a busy browser takes longer than the page's 6 seconds.
+  pick = (buffer, name = 'cat.png', mimeType = 'image/png') => input.setInputFiles({ name, mimeType, buffer }, { timeout: 60_000 })
 
 // sending
 const large = picture(3_000_000),

@@ -83,7 +83,6 @@ const together = [
   ['counter.mjs'],
   ['sockets.mjs'],
   ['probe.mjs'],
-  ['mistakes.mjs'],
 ]
 // SKIP names checks to leave out, such as SKIP=dev.mjs.
 const skip = (process.env.SKIP ?? '').split(',')
@@ -94,6 +93,6 @@ const turn = async () => {
 }
 await Promise.all(Array.from({ length: availableParallelism() }, turn))
 // Alone, so nothing else competes for the processor.
-for (const a of [['app.mjs', 'bench'], ['dev.mjs'], ['devsockets.mjs'], ['new.mjs']]) if (!skip.includes(a[0]) && (await check(...a))) failed++
+for (const a of [['app.mjs', 'bench'], ['mistakes.mjs'], ['dev.mjs'], ['devsockets.mjs'], ['new.mjs']]) if (!skip.includes(a[0]) && (await check(...a))) failed++
 console.log(failed ? `\n${failed} checks failed` : '\nall checks passed')
 process.exit(failed ? 1 : 0)
