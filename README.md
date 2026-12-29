@@ -255,6 +255,20 @@ Dev mode shows a change when you save the file: styles in place, code after a bu
 
 The app names Vein at one commit, in `package.json` for the command and in each `package.blood` for the Blood packages. To move to a newer Vein, change the commit in all of them and run `bun install`. If the command and the packages differ, the command stops and says so. `bridge.js`, the browser's half of Vein, is always the command's own: a file of that name in `web/` is not used.
 
+**An app made before the server restarted itself** ([see above](#when-the-app-has-a-mistake)) has to grant `vein.server` two more things, `.Env` and `.Stdio`, or its build stops with `rejected service_wiring`. In `server/package.blood`, give the line that names `vein.server` this list, and keep the rest of the line:
+
+```
+caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+```
+
+Then lock the packages anew, in the app's folder. A build alone doesn't notice that the list has changed:
+
+```sh
+blood pkg lock
+```
+
+The page's `package.blood` and `workspace.blood` stay as they are.
+
 An app laid out otherwise names its parts: `vein dev PAGE SERVER WEB` and `vein build PAGE SERVER WEB`, with the two package names and the folder of browser files.
 
 ### This repository
