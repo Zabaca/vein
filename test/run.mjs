@@ -9,9 +9,8 @@ rmSync(out, { recursive: true, force: true })
 const page = join(out, 'static'),
   server = join(out, 'server'),
   files = join(server, 'files'),
-  chat = join(out, 'chat'),
   probe = join(out, 'probe')
-for (const d of [page, files, join(chat, 'files'), join(probe, 'files')]) mkdirSync(d, { recursive: true })
+for (const d of [page, files, join(probe, 'files')]) mkdirSync(d, { recursive: true })
 // One after the other for each kind: the compiler gives up on a build when enough others start.
 const each = async (...builds) => {
   for (const build of builds) {
@@ -25,13 +24,11 @@ const built = await halves(
     each(
       () => wasm('todo', 'test-out/static/todo.wasm'),
       () => wasm('counter', 'test-out/static/counter.wasm'),
-      () => wasm('chat', 'test-out/chat/files/chat.wasm'),
       () => wasm('probe', 'test-out/probe/files/probe.wasm'),
     ),
   () =>
     each(
       () => native('todoserver', 'test-out/server/todoserver'),
-      () => native('chatserver', 'test-out/chat/chatserver'),
       () => native('probeserver', 'test-out/probe/probeserver'),
     ),
 )
@@ -52,9 +49,8 @@ if (!bundle.success) {
 }
 for (const f of ['index.html', 'app.css']) cpSync(join(root, 'examples/web', f), join(page, f))
 for (const f of ['start.js', 'app.css', 'icon.svg']) cpSync(join(root, 'examples/web', f), join(files, f))
-for (const f of ['start.js', 'app.css', 'icon.svg', 'listen.mjs']) cpSync(join(root, 'examples/chatweb', f), join(chat, 'files', f))
 cpSync(join(root, 'test/probe/web/start.js'), join(probe, 'files/start.js'))
-for (const d of [page, files, join(chat, 'files'), join(probe, 'files')]) cpSync(join(root, 'web/bridge.js'), join(d, 'bridge.js'))
+for (const d of [page, files, join(probe, 'files')]) cpSync(join(root, 'web/bridge.js'), join(d, 'bridge.js'))
 cpSync(join(page, 'todo.wasm'), join(files, 'todo.wasm'))
 // The same app without live updates.
 const still = join(server, 'still')
@@ -83,14 +79,12 @@ const together = [
   ['access.mjs'],
   ['pages.mjs'],
   ['live.mjs'],
-  ['chat.mjs'],
-  ['agents.mjs'],
   ['files.mjs'],
   ['counter.mjs'],
   ['sockets.mjs'],
   ['probe.mjs'],
 ]
-// SKIP names checks to leave out, such as SKIP=agents.mjs.
+// SKIP names checks to leave out, such as SKIP=dev.mjs.
 const skip = (process.env.SKIP ?? '').split(',')
 // As many at a time as there are processors: with more, their waits run out with nothing wrong.
 const queue = together.filter(a => !skip.includes(a[0]))

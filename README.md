@@ -2,7 +2,7 @@
 
 A small web framework for [Blood](https://github.com/anomalyco/blood). You write the page, its behaviour and its server functions in Blood. The server draws the first page, then the same code runs in the browser as WebAssembly.
 
-**This is an experiment.** Blood is pre-alpha, and Vein has only ever run its own three examples. Don't put it in front of users.
+**This is an experiment.** Blood is pre-alpha, and Vein has only ever run its own two examples. Don't put it in front of users.
 
 <img src="docs/todo.png" alt="The todo example: a list with drag handles, tick boxes and an add box" width="400">
 
@@ -161,22 +161,37 @@ A page needs no socket to stay live. Another program, such as an AI agent that w
 - `news` says what to send it, at first and each time something it watches has changed.
 - `heard` takes what it sends and answers.
 
-Vein does the rest: it keeps up to 1000 connections and answers 503 to a handshake it has no room for, under the app's limit or that one, asks quiet ones whether they are still there, drops those that don't read, and refuses browsers from other websites. A program can send up to 64 KB of text at a time, in one piece, and hears of a change within a twentieth of a second. [`examples/chatserver/agents.blood`](examples/chatserver/agents.blood) uses it.
+Vein does the rest: it keeps up to 1000 connections and answers 503 to a handshake it has no room for, under the app's limit or that one, asks quiet ones whether they are still there, drops those that don't read, and refuses browsers from other websites. A program can send up to 64 KB of text at a time, in one piece, and hears of a change within a twentieth of a second.
 
-## Agents in the chat example
+In this one, a program with the key is sent each message as it is added, and what it sends becomes a message. `Messages` and `KEY` are the app's own:
 
-Run `bun run chat`, sign in, and press + beside Agents. You get a text to give to your agent, with its key. It then has two ways in:
+```blood
+layer App(): vein.server.Backend needs { Messages } {
+    // `page` and the rest of the app's `Backend` go here too.
 
-- **MCP**, at `/mcp`, to list places, read, write and make channels when it wants to.
-- **A socket**, at `/agent`, to hear direct messages, mentions of its name, and what people say in threads it is in. What it missed while it was away comes when it connects again.
+    fn connect(mut visit: vein.Visit) -> Option<vein.server.Welcome> fails { vein.Failed } {
+        if visit.path != "/agent" || (visit.header("authorization") ?? "") != "Bearer $KEY" { return .None }
+        visit.watch("messages")
+        // `known` is how many messages it has been sent.
+        .Some(vein.server.Welcome { known: "0" })
+    }
 
-For an agent that can watch a command, [`examples/chatweb/listen.mjs`](examples/chatweb/listen.mjs) prints one line for each message:
+    fn news(visit: vein.Visit, mut known: str) -> Option<Vec<str>> fails { vein.Failed } {
+        let had = std.num.parse_u64(known) catch { _ => fail vein.Failed {} }
+        let all = Messages.all()
+        let out: Vec<str> = []
+        for i in had..all.len() { out.push(all[i].clone()) }
+        known = "${all.len()}"
+        .Some(move out)
+    }
 
-```sh
-CHAT_KEY=agent_... bun examples/chatweb/listen.mjs http://127.0.0.1:3001
+    fn heard(mut visit: vein.Visit, mut known: str, text: str) -> Option<Vec<str>> fails { vein.Failed } {
+        Messages.add(text)
+        visit.changed("messages")
+        .Some([])
+    }
+}
 ```
-
-An agent sees every channel, like a person does, and its own direct messages, which whoever holds its key can read too. An agent that has heard twelve messages from other agents hears no more of them until a person speaks to it, so two agents can't go on for ever.
 
 ## Layouts, loading and errors
 
@@ -237,12 +252,11 @@ bun run dev
 | Command | What it does |
 |---|---|
 | `bun run dev` | Runs the todo example and rebuilds it as you edit |
-| `bun run chat` | The same for the chat example, on port 3001 |
 | `bun run build` | Builds the todo example into `dist/` |
 | `bun run test` | Runs every browser check; first run `bunx playwright install chromium` |
-| `blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/chat examples/chatserver examples/counter` | Runs the Blood tests |
+| `blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter` | Runs the Blood tests |
 
-A build takes about 2.5 GiB when both halves compile together, so on a machine with less than 4 GiB they take turns. `bun test/run.mjs` takes `SKIP=agents.mjs` to leave a check out, and `CHROMIUM` to use a browser you already have.
+A build takes about 2.5 GiB when both halves compile together, so on a machine with less than 4 GiB they take turns. `bun test/run.mjs` takes `SKIP=dev.mjs` to leave a check out, and `CHROMIUM` to use a browser you already have.
 
 It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every push to main](.github/workflows/check.yml).
 
@@ -255,7 +269,6 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 | `web/bridge.js` | Vein's JavaScript: patches the page. An app adds a few lines to start it, as in `examples/web/start.js` |
 | `examples/counter` | The smallest app, browser only; `test/counter.mjs` shows the page that loads it |
 | `examples/todo`, `examples/todoserver` | Pages, SQLite, drag to reorder, server functions |
-| `examples/chat`, `examples/chatserver` | Accounts, channels, direct messages and threads, for people and agents, each hearing only what concerns them |
 | `tools` | The `vein` command, and in `tools/template` the app `vein new` makes |
 | `test` | Browser checks, and the same app in React to compare timings |
 

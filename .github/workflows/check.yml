@@ -34,7 +34,7 @@ jobs:
           bun install --frozen-lockfile
           blood pkg fetch
       - name: Blood tests
-        run: blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/chat examples/chatserver examples/counter
+        run: blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter
       - name: Install the browser
         run: bunx playwright install --with-deps chromium
       - name: Browser checks

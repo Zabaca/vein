@@ -7,7 +7,6 @@
   },
   "scripts": {
     "dev": "bun tools/vein.mjs dev todo todoserver examples/web",
-    "chat": "bun tools/vein.mjs dev chat chatserver examples/chatweb --port 3001 --db chat.db",
     "build": "bun tools/vein.mjs build todo todoserver examples/web",
     "test": "bun test/run.mjs"
   },
