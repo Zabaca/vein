@@ -1,0 +1,222 @@
+# The page at vein.zabaca.com (site/). A change to it that is on main goes live
+# by itself: new files for its one Worker, and nothing else. To go back to the
+# version before, only while that commit is what is live:
+#
+#   gh api repos/<owner>/<repo>/dispatches -f event_type=back \
+#     -f 'client_payload[place]=production' -f 'client_payload[commit]=<40 hex>'
+#
+# It says what came of it in a check on the commit, `deploy production` or
+# `back production`. It waits for no other workflow, and none waits for it: the
+# whole repository's checks are not the page's gate.
+#
+# The key. .github/workflows/site/key.yaml is a Cloudflare token that is Editor on
+# that one Worker, encrypted with sops; Zabaca's Key Broker opens it for a run of
+# this file on main and for no other run, so nothing is stored at GitHub. It is a
+# guard against mistakes and not a wall: whoever runs code where it is lent can tie
+# other things of the account to this Worker and reach them through it.
+#
+# So what has the key is this file and .github/workflows/site, which a change
+# reaches only with a yes, and everything else in the repository is at most files
+# it uploads. Two jobs for that: the site's tests are the site's own code, and the
+# job that runs them can ask for no key. And in the job that can, the tools run
+# from a copy outside the checkout, because they take settings from the folder they
+# run in and the folders above it (zbc.config.ts, bunfig.toml, .env, package.json).
+# site/test/workflow.test.mjs holds this file to that.
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - '.github/workflows/site/**'
+      - '.github/workflows/site.yml'
+  repository_dispatch:
+    types: [back]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: test the page (run)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No `id-token`: nothing in this job can ask the Key Broker for anything.
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.tested.outputs.commit }}
+    steps:
+      # main as it is now, not the commit that started the run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      # Before any code of the site's runs.
+      - name: Say which commit is tested
+        id: tested
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.12.0
+          package-manager-cache: false
+
+      - name: Test the page
+        run: node --test site/test/*.test.mjs
+
+  live:
+    name: ${{ github.event_name == 'repository_dispatch' && 'back production (run)' || 'deploy production (run)' }}
+    needs: tests
+    # Also after failed tests, so that the last step can say so, and to go back.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # to ask the Key Broker for the site's key, as this run
+      checks: write # to say on the commit what came of it
+    # One run at a time, every one in its turn. It stands on the job, so that a
+    # run that waits already shows on its commit.
+    concurrency:
+      group: site
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Stop where the tests did not pass
+        id: passed
+        if: github.event_name == 'push' && needs.tests.result != 'success'
+        run: exit 1
+
+      - name: Check what was asked
+        id: asked
+        if: github.event_name == 'repository_dispatch'
+        env:
+          PLACE: ${{ github.event.client_payload.place }}
+          COMMIT: ${{ github.event.client_payload.commit }}
+        run: |
+          if [ "$PLACE" != production ]; then
+            echo "::error::the place to go back in is production"
+            exit 1
+          fi
+          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the commit is 40 hex characters"
+            exit 1
+          fi
+
+      # The tools are set up before the checkout, so that nothing of the
+      # repository's is read for them, and take nothing from a cache: a run that
+      # tests the repository's code can write one.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        id: node
+        with:
+          node-version: 24.12.0
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        id: bun
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+
+      # The commit that was tested, with its history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          ref: ${{ needs.tests.outputs.commit || 'main' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Its name was handed over by a job that runs the site's own code.
+      - name: Stop where that commit is not one of main's
+        id: onmain
+        run: git merge-base --is-ancestor HEAD origin/main
+
+      # A run that comes late, or is run again, would put back a page main has
+      # since changed or undone. The run of main's newer page puts that one live.
+      - name: Stop where main has another page by now
+        id: newest
+        if: github.event_name == 'push'
+        run: git diff --quiet HEAD origin/main -- site/public site/wrangler.json
+
+      - name: Take the tools out of the checkout
+        id: tools
+        run: cp -R .github/workflows/site "$RUNNER_TEMP/tools"
+
+      - name: Install, running no script of any package
+        id: install
+        run: |
+          cd "$RUNNER_TEMP/tools"
+          bun install --frozen-lockfile --ignore-scripts
+
+      # The key lives in this one shell, and reaches the script alone.
+      - name: Put it live, or go back
+        id: put
+        env:
+          EVENT: ${{ github.event_name }}
+          COMMIT: ${{ github.event.client_payload.commit }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tools"
+          key=$(node_modules/.bin/zbc secret open key.yaml --extract CLOUDFLARE_API_TOKEN --broker https://keys.zabaca.com)
+          echo "::add-mask::$key"
+          if [ "$EVENT" = repository_dispatch ]; then
+            CLOUDFLARE_API_TOKEN="$key" node deploy.mjs back "$COMMIT" | tee "$RUNNER_TEMP/said"
+          else
+            CLOUDFLARE_API_TOKEN="$key" node deploy.mjs deploy | tee "$RUNNER_TEMP/said"
+          fi
+
+      - name: Say on the commit what came of it
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ github.event_name == 'repository_dispatch' && 'back production' || 'deploy production' }}
+          ASKED: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.commit || github.sha }}
+          STATUS: ${{ job.status }}
+          PASSED: ${{ steps.passed.outcome }}
+          ASKING: ${{ steps.asked.outcome }}
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          ONMAIN: ${{ steps.onmain.outcome }}
+          NEWEST: ${{ steps.newest.outcome }}
+          NODE: ${{ steps.node.outcome }}
+          BUN: ${{ steps.bun.outcome }}
+          TOOLS: ${{ steps.tools.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ASKED" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::no commit to say it on"
+            exit 1
+          fi
+          conclusion=failure
+          if [ "$STATUS" = success ]; then conclusion=success; fi
+
+          if [ -s "$RUNNER_TEMP/said" ]; then
+            summary=$(tail -n 1 "$RUNNER_TEMP/said")
+          elif [ "$PASSED" = failure ]; then
+            summary="The page's own tests did not pass, so nothing was changed."
+          elif [ "$ASKING" = failure ]; then
+            summary='What was asked is not a place and a commit, so nothing was changed.'
+          elif [ "$CHECKOUT" = failure ]; then
+            summary='The checkout failed, so nothing was changed.'
+          elif [ "$ONMAIN" = failure ]; then
+            summary='The commit that was tested is not one of main, so nothing was changed.'
+          elif [ "$NEWEST" = failure ]; then
+            summary='Main has a newer page, which its own run puts live, so this one changed nothing.'
+          elif [ "$NODE" = failure ] || [ "$BUN" = failure ] || [ "$TOOLS" = failure ] || [ "$INSTALL" = failure ]; then
+            summary='The tools to put the page live could not be set up, so nothing was changed.'
+          else
+            summary='The key could not be had, or the script stopped before it said anything: see the run.'
+          fi
+
+          gh api "repos/$GITHUB_REPOSITORY/check-runs" \
+            -f name="$NAME" \
+            -f head_sha="$ASKED" \
+            -f status=completed \
+            -f conclusion="$conclusion" \
+            -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            -f "output[title]=$NAME" \
+            -f "output[summary]=$summary"

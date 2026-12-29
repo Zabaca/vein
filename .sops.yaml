@@ -1,0 +1,9 @@
+# The one secret here: the key that puts site/ live (.github/workflows/site.yml).
+# Recipients: a Key Broker key that only a run of that workflow on main is lent,
+# an offline key, and the maintainer's machine.
+creation_rules:
+  - path_regex: \.github/workflows/site/key\.yaml$
+    age: >-
+      age1rrj5fqt7ccejuchff6f4f4k8qjf62fg6a957p0krey2v3nmfg48sk53uq7,
+      age1mxyp0sfcpckajrw3ufyekap6mdcnrdqau2s2jeugp8ng9ep8cc6qyh9hud,
+      age1mkwj9hhvaer3ks5rd0ujzvmzwq56vdwlzruy2pld4zm6r73jl40qg4p343
