@@ -161,7 +161,7 @@ A page needs no socket to stay live. Another program, such as an AI agent that w
 - `news` says what to send it, at first and each time something it watches has changed.
 - `heard` takes what it sends and answers.
 
-Vein does the rest: it keeps up to 1000 connections, asks quiet ones whether they are still there, drops those that don't read, and refuses browsers from other websites. A program can send up to 64 KB of text at a time, in one piece, and hears of a change within a twentieth of a second. [`examples/chatserver/agents.blood`](examples/chatserver/agents.blood) uses it.
+Vein does the rest: it keeps up to 1000 connections and answers 503 to a handshake it has no room for, under the app's limit or that one, asks quiet ones whether they are still there, drops those that don't read, and refuses browsers from other websites. A program can send up to 64 KB of text at a time, in one piece, and hears of a change within a twentieth of a second. [`examples/chatserver/agents.blood`](examples/chatserver/agents.blood) uses it.
 
 ## Agents in the chat example
 

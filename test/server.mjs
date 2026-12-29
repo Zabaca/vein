@@ -2,26 +2,18 @@
 // device's changes before a save does; those are in live.mjs.
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { as, out } from './lib.mjs'
+import { answers, as, out, serve } from './lib.mjs'
 import { rmSync } from 'fs'
 const L = out + '/server',
-  PORT = 47811,
+  PORT = 27811,
   u = `http://127.0.0.1:${PORT}/`
 Bun.spawnSync(['pkill', '-f', 'todoserver ' + PORT])
 await Bun.sleep(300) // one left by a run that crashed
 for (const x of ['', '-wal', '-shm']) rmSync(L + '/test.db' + x, { force: true })
 let srv
 const up = async () => {
-  srv = Bun.spawn([...command('./todoserver'), String(PORT), 'test.db', 'still'], { cwd: L, stderr: 'ignore' })
-  for (let i = 0; i < 100; i++) {
-    try {
-      await fetch(u)
-      return
-    } catch {
-      await Bun.sleep(50)
-    }
-  }
-  throw Error('server never came up')
+  srv = serve([...command('./todoserver'), String(PORT), 'test.db', 'still'], { cwd: L })
+  await answers(srv, u)
 }
 const down = async () => {
   Bun.spawnSync(['pkill', '-f', 'todoserver ' + PORT])

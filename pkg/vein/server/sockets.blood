@@ -12,6 +12,9 @@ const GONE_MS: u64 = 70_000
 const LONGEST: u64 = 65_536
 const WAITING: u64 = 4_194_304
 const MOST_SOCKETS: u64 = 1000
+/// How long a handshake may take to get through. The server has hung up long before, so one that is still waiting then
+/// broke off.
+const ARRIVE_MS: u64 = 35_000
 
 struct Socket {
     /// The connection's descriptor. This struct owns it, so whoever drops the struct closes it first.
@@ -35,32 +38,41 @@ struct Socket {
 }
 
 /// One whose handshake isn't through yet.
-struct Arriving { conn: http.ConnId, socket: Socket }
+struct Arriving {
+    conn: http.ConnId
+    socket: Socket
+    /// When a turn first saw it waiting; 0 is not yet.
+    since_ms: u64 = 0
+}
 
 struct Open {
     arriving: Vec<Arriving> = []
     sockets: Vec<Socket> = []
     told: Vec<str> = []
-    /// [[turn]] has the sockets.
-    away: bool = false
+    /// Whose sockets [[turn]] has taken, one entry for each: they still count.
+    away: Vec<str> = []
 }
 
-/// Whether there is room for one more of `who`.
+/// Whether there is room for one more of `who`. A connection counts from its handshake until it is dropped, wherever
+/// it is meanwhile.
 fn Open.room(o: Open, who: str, most: u64) -> bool {
     let same = 0u64
+    for a in o.arriving { if a.socket.who == who { same += 1 } }
     for s in o.sockets { if s.who == who { same += 1 } }
-    o.sockets.len() < MOST_SOCKETS && (who.is_empty() || same < most)
+    for w in o.away { if w == who { same += 1 } }
+    o.arriving.len() + o.sockets.len() + o.away.len() < MOST_SOCKETS && (who.is_empty() || same < most)
 }
 
 service Sockets {
-    /// Keeps `socket` until its handshake is through. False when there are too many.
+    /// Holds a place for `socket` until its handshake is through. False when there is no room.
     fn expect(conn: http.ConnId, move socket: Socket) -> bool
-    /// Its handshake is through. False when nobody expected it, or others came first and there is no room left.
+    /// Its handshake is through, and it takes the place held for it. False when nobody expected it.
     fn arrive(conn: http.ConnId, fd: i32, early: [u8]) -> bool
     /// Notes a change, for those that watch any of `names`.
     fn tell(names: Vec<str>)
-    /// Takes out all sockets and what they have been told, to look after them; [[put]] brings them back.
-    fn take() -> (Vec<Socket>, Vec<str>)
+    /// Takes out all sockets and what they have been told, to look after them; [[put]] brings back those that go on.
+    /// Forgets the handshakes that have waited too long at `now`.
+    fn take(now: u64) -> (Vec<Socket>, Vec<str>)
     fn put(move sockets: Vec<Socket>)
 }
 
@@ -69,9 +81,8 @@ layer Sockets.Kept: Sockets {
 
     fn expect(conn: http.ConnId, move socket: Socket) -> bool {
         std.sync.Mutex.with<Open, bool>(state, |mut o: Open| -> bool {
-            // A connection that broke off in the middle of its handshake never arrives.
-            o.arriving.retain { a => a.conn != conn }
-            if o.arriving.len() >= 100 { let _ = try o.arriving.remove(0) }
+            // The server uses a slot again only once the connection that had it is gone.
+            o.arriving.retain { a => a.conn.slot != conn.slot }
             if !o.room(socket.who, socket.most) { return false }
             o.arriving.push(Arriving { conn, socket: move socket })
             true
@@ -82,7 +93,6 @@ layer Sockets.Kept: Sockets {
             for i in 0..o.arriving.len() {
                 if o.arriving[i].conn != conn { continue }
                 let a = o.arriving.remove(i) catch { _ => return false }
-                if !o.room(a.socket.who, a.socket.most) { return false }
                 let s = move a.socket
                 s.fd = fd
                 s.got.push_bytes(early)
@@ -94,19 +104,21 @@ layer Sockets.Kept: Sockets {
     }
     fn tell(names: Vec<str>) {
         std.sync.Mutex.with<Open, ()>(state, |mut o: Open| {
-            if o.away || !o.sockets.is_empty() { for n in names { if !o.told.contains(n) { o.told.push(n.clone()) } } }
+            if !o.away.is_empty() || !o.sockets.is_empty() { for n in names { if !o.told.contains(n) { o.told.push(n.clone()) } } }
         })
     }
-    fn take() -> (Vec<Socket>, Vec<str>) {
+    fn take(now: u64) -> (Vec<Socket>, Vec<str>) {
         std.sync.Mutex.with<Open, (Vec<Socket>, Vec<str>)>(state, |mut o: Open| -> (Vec<Socket>, Vec<str>) {
+            for a in mut o.arriving { if a.since_ms == 0 { a.since_ms = now } }
+            o.arriving.retain { a => now - a.since_ms <= ARRIVE_MS }
             let sockets = std.mem.replace(mut o.sockets, Vec.new<Socket>())
-            o.away = !sockets.is_empty()
+            for s in sockets { o.away.push(s.who.clone()) }
             (move sockets, std.mem.replace(mut o.told, Vec.new<str>()))
         })
     }
     fn put(move sockets: Vec<Socket>) {
         std.sync.Mutex.with<Open, ()>(state, |mut o: Open| {
-            o.away = false
+            o.away = []
             for s in move sockets { o.sockets.push(move s) }
         })
     }
@@ -114,7 +126,7 @@ layer Sockets.Kept: Sockets {
 
 /// Looks after every socket once.
 fn turn(now: u64) needs { Backend, Lines, Sockets, std.sys.Net } {
-    let (sockets, told) = Sockets.take()
+    let (sockets, told) = Sockets.take(now)
     if sockets.is_empty() { return }
     let kept: Vec<Socket> = []
     for s in move sockets {
@@ -246,7 +258,7 @@ fn connect(req: http.Request, origin: str, conn: http.ConnId) -> http.Outcome ne
     visit.changes = []
     let .Some(welcome) = found else { return .Reply(http.Response.status(401)) }
     let names = names(visit)
-    if !Sockets.expect(conn, Socket { conn, visit, known: welcome.known.clone(), names, who: welcome.who.clone(), most: welcome.most }) { return .Reply(http.Response.status(503)) }
+    if !Sockets.expect(conn, Socket { conn, visit, known: welcome.known.clone(), names, who: welcome.who.clone(), most: welcome.most }) { return .Reply(http.Response.text(503, "There is no room for another connection. Try again once one has closed.\n")) }
     let head = http.ResponseHead.new(101)
     for (name, value) in [("Connection", "Upgrade"), ("Upgrade", "websocket"), ("Sec-WebSocket-Accept", key.clone())] {
         head = (move head).with_header(name, value) catch { _ => return .Reply(http.Response.status(500)) }

@@ -5,10 +5,10 @@ import { connect } from 'net'
 import { Database } from 'bun:sqlite'
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { out } from './lib.mjs'
+import { answers, out, serve } from './lib.mjs'
 
 const cwd = out + '/chat',
-  PORT = 47859,
+  PORT = 27859,
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {
@@ -20,15 +20,11 @@ const until = async (f, ms = 5000) => {
   return false
 }
 for (const x of ['', '-wal', '-shm']) rmSync(`${cwd}/agents.db${x}`, { force: true })
-const serve = () => Bun.spawn([...command('./chatserver'), String(PORT), 'agents.db', 'files'], { cwd, stderr: 'ignore' })
-const up = () =>
-  until(() =>
-    fetch(u).then(
-      () => true,
-      () => false,
-    ),
-  )
-let srv = serve()
+let srv
+const up = async () => {
+  srv = serve([...command('./chatserver'), String(PORT), 'agents.db', 'files'], { cwd })
+  await answers(srv, u)
+}
 await up()
 const b = await chromium.launch(),
   errs = []
@@ -217,7 +213,6 @@ for (const k of bots) {
   ])
 }
 db.close()
-srv = serve()
 await up()
 c = await listen(claude)
 await c.hears('while you were away')

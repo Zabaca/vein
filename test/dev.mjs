@@ -1,10 +1,10 @@
 // Dev mode, on a copy of this repository so the edits it makes stay out of yours.
 import { chromium } from 'playwright'
 import { root, short } from '../tools/blood.mjs'
-import { as, out } from './lib.mjs'
+import { answers, as, out, serve } from './lib.mjs'
 import { cpSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 const W = out + '/dev',
-  PORT = 47812,
+  PORT = 27812,
   u = `http://127.0.0.1:${PORT}/`
 rmSync(W, { recursive: true, force: true })
 mkdirSync(W, { recursive: true })
@@ -30,10 +30,9 @@ const edit = (f, a, b) => {
   secs = t => ((performance.now() - t) / 1000).toFixed(1) + ' s',
   // A build after an edit takes longer where the halves take turns, and on GitHub's shared machines.
   wait = short || process.env.CI ? 60000 : 20000
-const dev = Bun.spawn(['bun', 'tools/vein.mjs', 'dev', 'todo', 'todoserver', 'examples/web', '--port', String(PORT)], {
+const dev = serve(['bun', 'tools/vein.mjs', 'dev', 'todo', 'todoserver', 'examples/web', '--port', String(PORT)], {
   cwd: W,
-  stdout: Bun.file(out + '/dev.log'),
-  stderr: 'inherit',
+  log: out + '/dev.log',
 })
 const b = await chromium.launch(),
   p = await b.newPage({ viewport: { width: 560, height: 760 } }),
@@ -41,13 +40,7 @@ const b = await chromium.launch(),
 p.setDefaultTimeout(wait)
 p.on('pageerror', e => errs.push(e.message))
 try {
-  for (let i = 0; i < 100; i++)
-    try {
-      await fetch(u)
-      break
-    } catch {
-      await Bun.sleep(50)
-    }
+  await answers(dev, u)
   await p.goto(u)
   const t0 = performance.now()
   // This one covers the first build of both halves, which takes minutes on a small machine.
@@ -136,8 +129,15 @@ try {
   await p.evaluate(() => {
     window.same = 1
   })
-  edit(T, '/// Every page and its address.', '/// Every page and its address!')
-  await Bun.sleep(2500)
+  // Once it is built: before that there is nothing to see, and the next edit's build would wait behind this one's.
+  const builds = () => readFileSync(out + '/dev.log', 'utf8').split('ready in ').length,
+    before = builds()
+  t = edit(T, '/// Every page and its address.', '/// Every page and its address!')
+  while (builds() === before) {
+    if (performance.now() - t > wait) throw Error('the comment was never built')
+    await Bun.sleep(100)
+  }
+  await Bun.sleep(500)
   ok('a comment changes nothing on the page', await p.evaluate(() => window.same === 1))
   edit(V, '            prepare()?\n', '            assert false\n            prepare()?\n')
   await box.waitFor()

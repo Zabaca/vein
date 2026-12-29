@@ -2,10 +2,10 @@
 import { readdirSync, rmSync } from 'fs'
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { as, out } from './lib.mjs'
+import { answers, as, out, serve } from './lib.mjs'
 
 const cwd = out + '/server',
-  PORT = 47857,
+  PORT = 27857,
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {
@@ -15,15 +15,8 @@ const ok = (n, c, x = '') => {
 Bun.spawnSync(['pkill', '-f', `todoserver ${PORT}`])
 await Bun.sleep(200)
 for (const x of ['', '-wal', '-shm', '-photos', '-uploads']) rmSync(`${cwd}/files.db${x}`, { force: true, recursive: true })
-const srv = Bun.spawn([...command('./todoserver'), String(PORT), 'files.db', 'files'], { cwd, stderr: 'ignore' })
-for (let i = 0; i < 100; i++) {
-  try {
-    await fetch(u)
-    break
-  } catch {
-    await Bun.sleep(50)
-  }
-}
+const srv = serve([...command('./todoserver'), String(PORT), 'files.db', 'files'], { cwd })
+await answers(srv, u)
 const kept = () => readdirSync(cwd + '/files.db-photos'),
   waiting = () => {
     try {

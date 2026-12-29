@@ -3,10 +3,10 @@ import { Database } from 'bun:sqlite'
 import { rmSync } from 'fs'
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { out } from './lib.mjs'
+import { answers, out, serve } from './lib.mjs'
 
 const cwd = out + '/server',
-  PORT = 47855,
+  PORT = 27855,
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {
@@ -16,18 +16,10 @@ const ok = (n, c, x = '') => {
 Bun.spawnSync(['pkill', '-f', `todoserver ${PORT}`])
 await Bun.sleep(200)
 for (const x of ['', '-wal', '-shm']) rmSync(`${cwd}/pages.db${x}`, { force: true })
-const srv = Bun.spawn([...command('./todoserver'), String(PORT), 'pages.db', 'files', 'https://todo.example.com'], {
+const srv = serve([...command('./todoserver'), String(PORT), 'pages.db', 'files', 'https://todo.example.com'], {
   cwd,
-  stderr: 'ignore',
 })
-for (let i = 0; i < 100; i++) {
-  try {
-    await fetch(u)
-    break
-  } catch {
-    await Bun.sleep(50)
-  }
-}
+await answers(srv, u)
 const b = await chromium.launch(),
   p = await b.newPage({ viewport: { width: 560, height: 760 } }),
   errs = []

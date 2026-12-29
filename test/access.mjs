@@ -3,10 +3,10 @@ import { rmSync } from 'fs'
 import { connect } from 'net'
 import { networkInterfaces } from 'os'
 import { command } from '../tools/blood.mjs'
-import { as, out } from './lib.mjs'
+import { answers, as, out, serve } from './lib.mjs'
 
 const cwd = out + '/server',
-  PORT = 47854,
+  PORT = 27854,
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {
@@ -17,20 +17,12 @@ const stop = async () => {
   Bun.spawnSync(['pkill', '-f', `todoserver .*${PORT}`])
   await Bun.sleep(200)
 }
-const start = async (listen, ...sites) => {
+const run = async (listen, ...sites) => {
   await stop()
   for (const x of ['', '-wal', '-shm']) rmSync(`${cwd}/access.db${x}`, { force: true })
-  const p = Bun.spawn([...command('./todoserver'), listen, 'access.db', 'files', ...sites], { cwd, stderr: 'pipe' })
-  for (let i = 0; i < 100 && p.exitCode === null; i++) {
-    try {
-      await fetch(u)
-      return p
-    } catch {
-      await Bun.sleep(50)
-    }
-  }
-  return p
+  return serve([...command('./todoserver'), listen, 'access.db', 'files', ...sites], { cwd })
 }
+const start = async (...args) => answers(await run(...args), u)
 const me = Object.values(networkInterfaces())
   .flat()
   .find(i => i.family === 'IPv4' && !i.internal)?.address
@@ -68,9 +60,10 @@ for (const [listen, site, says] of [
   ['x', 'https://a.b', "can't listen on `x`"],
   [String(PORT), 'a.b', '`a.b` is no address of a site'],
 ]) {
-  const p = await start(listen, site)
-  const text = await new Response(p.stderr).text()
-  ok(`says what is wrong with ${listen === 'x' ? 'the port' : 'a site'}`, (await p.exited) === 2 && text.includes(says), text)
+  const p = await run(listen, site)
+  const code = await p.exited,
+    text = await p.words()
+  ok(`says what is wrong with ${listen === 'x' ? 'the port' : 'a site'}`, code === 2 && text.includes(says), text)
 }
 await stop()
 console.log(bad ? bad + ' FAILED' : 'all passed')

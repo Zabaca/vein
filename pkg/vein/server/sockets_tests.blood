@@ -1,0 +1,96 @@
+namespace vein.server
+
+/// Not slot 0, which [[http.call_exchange]] comes from.
+fn conn(n: u64) -> http.ConnId { http.ConnId { slot: (n + 1).to_u32(), gen: 1 } }
+
+fn socket(n: u64, who: str, most: u64) -> Socket {
+    Socket { conn: conn(n), visit: vein.Visit { path: "/", origin: "http://localhost" }, known: "", names: [], who: who.clone(), most }
+}
+
+fn expected(n: u64, who: str, most: u64) -> bool needs { Sockets } { Sockets.expect(conn(n), socket(n, who, most)) }
+
+/// The status a handshake over HTTP is answered with.
+fn handshake() -> u16 needs { http.Exchange } {
+    let req = http.TestReq.get("/agent").host("localhost").header("upgrade", "websocket").header("connection", "Upgrade")
+    http.call_exchange((move req).header("sec-websocket-version", "13").header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")).status
+}
+
+/// Lets `ann` in, who may hold two. When asked for news, which is in the middle of a turn, two more of `ann` come.
+layer DuringTurn: Backend needs { Sockets } {
+    fn page(mut visit: vein.Visit) -> Option<Drawn> fails { vein.Failed } { .None }
+    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, Refused } { fail Refused {} }
+    fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch } { fail vein.Mismatch {} }
+    fn connect(mut visit: vein.Visit) -> Option<Welcome> fails { vein.Failed } { .Some(Welcome { who: "ann", most: 2 }) }
+    fn news(visit: vein.Visit, mut known: str) -> Option<Vec<str>> fails { vein.Failed } {
+        let second = expected(2, "ann", 2)
+        let third = expected(3, "ann", 2)
+        .Some(["$second $third"])
+    }
+}
+
+test "a connection that comes during a turn counts those the turn has, and is refused at the limit" {
+    provide { std.sys.Net.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+        let program = std.sys.Net.connect(at, .None)?
+        defer std.sys.Net.close_quiet(move program)
+        let server = std.sys.Net.accept(listener)?
+        assert (try std.sys.Net.set_nonblocking(server, true)) is .Ok(_)
+        provide { std.sys.Fs.Empty, Uploads.None, http.SseHub.None, Sockets.Kept } {
+            provide { DuringTurn } {
+                provide { Lines.Open } {
+                    provide { Site("files", [], true) } {
+                        assert expected(1, "ann", 2)
+                        assert Sockets.arrive(conn(1), std.os.into_raw(move server), [])
+                        turn(1)
+
+                        // There was room for one more, and none for the one after it.
+                        let got = std.bytes.Bytes.new()
+                        while got.len() < 12 { assert std.sys.Net.recv_upto(program, mut got, 64)? > 0 }
+                        assert std.text.from_utf8_slice(got.view_of()[2..got.len()])? == "true false"
+                        assert handshake() == 503
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the 101st handshake that waits is let in like the first" {
+    provide { Sockets.Kept } {
+        for n in 0..101 { assert expected(n, "", 10) }
+        for n in 0..101 { assert Sockets.arrive(conn(n), -1, []) }
+    }
+}
+
+test "handshakes that wait count against the limit of one and of all" {
+    provide { std.sys.Fs.Empty, Uploads.None, http.SseHub.None, Sockets.Kept } {
+        provide { DuringTurn } {
+            provide { Lines.Open } {
+                provide { Site("files", [], true) } {
+                    assert expected(0, "ann", 2) && expected(1, "ann", 2)
+                    assert !expected(2, "ann", 2)
+                    assert handshake() == 503
+                    for n in 2..1000 { assert expected(n, "", 10) }
+                    assert !expected(1000, "bo", 10)
+                    // Every place that was held is there when its handshake is through.
+                    for n in 0..1000 { assert Sockets.arrive(conn(n), -1, []) }
+                    assert !expected(1000, "bo", 10)
+                }
+            }
+        }
+    }
+}
+
+test "a handshake that broke off gives its place back" {
+    provide { Sockets.Kept } {
+        assert expected(1, "ann", 1) && !expected(2, "ann", 1)
+        let _ = Sockets.take(1000)
+        let _ = Sockets.take(1000 + ARRIVE_MS)
+        assert !expected(2, "ann", 1)
+        let _ = Sockets.take(1001 + ARRIVE_MS)
+        assert expected(2, "ann", 1)
+        assert !Sockets.arrive(conn(1), -1, [])
+    }
+}

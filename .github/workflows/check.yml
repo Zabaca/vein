@@ -38,7 +38,4 @@ jobs:
       - name: Install the browser
         run: bunx playwright install --with-deps chromium
       - name: Browser checks
-        # test/agents.mjs doesn't pass here yet.
-        env:
-          SKIP: agents.mjs
         run: bun run test

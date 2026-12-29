@@ -2,10 +2,10 @@
 import { rmSync } from 'fs'
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { out } from './lib.mjs'
+import { answers, out, serve } from './lib.mjs'
 
 const cwd = out + '/chat',
-  PORT = 47853,
+  PORT = 27853,
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {
@@ -15,15 +15,8 @@ const ok = (n, c, x = '') => {
 Bun.spawnSync(['pkill', '-f', `chatserver ${PORT}`])
 await Bun.sleep(100)
 for (const x of ['', '-wal', '-shm']) rmSync(`${cwd}/chat.db${x}`, { force: true })
-const srv = Bun.spawn([...command('./chatserver'), String(PORT), 'chat.db', 'files'], { cwd, stderr: 'ignore' })
-for (let i = 0; i < 100; i++) {
-  try {
-    await fetch(u)
-    break
-  } catch {
-    await Bun.sleep(50)
-  }
-}
+const srv = serve([...command('./chatserver'), String(PORT), 'chat.db', 'files'], { cwd })
+await answers(srv, u)
 const b = await chromium.launch(),
   errs = []
 const open = async (path = '', more = {}) => {

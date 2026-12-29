@@ -2,10 +2,10 @@
 import { rmSync } from 'fs'
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { as, out } from './lib.mjs'
+import { answers, as, out, serve } from './lib.mjs'
 
 const cwd = out + '/server',
-  PORT = 47856,
+  PORT = 27856,
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0,
   srv
@@ -18,14 +18,8 @@ const down = async () => {
   await (srv?.exited ?? Bun.sleep(200))
 }
 const up = async () => {
-  srv = Bun.spawn([...command('./todoserver'), String(PORT), 'live.db', 'files'], { cwd, stderr: 'ignore' })
-  for (let i = 0; i < 100; i++) {
-    try {
-      return await fetch(u)
-    } catch {
-      await Bun.sleep(50)
-    }
-  }
+  srv = serve([...command('./todoserver'), String(PORT), 'live.db', 'files'], { cwd })
+  return answers(srv, u)
 }
 await down()
 for (const x of ['', '-wal', '-shm']) rmSync(`${cwd}/live.db${x}`, { force: true })

@@ -6,14 +6,14 @@ import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { chromium } from 'playwright'
 import { command, root, short } from '../tools/blood.mjs'
-import { out } from './lib.mjs'
+import { answers, out, serve } from './lib.mjs'
 
 const tmp = mkdtempSync(join(tmpdir(), 'vein-new-')),
   vein = join(tmp, 'vein'),
   home = join(tmp, 'empty'),
   app = join(home, 'my-app'),
-  PORT = 47813,
-  DEV = 47814,
+  PORT = 27813,
+  DEV = 27814,
   // The Blood packages of a repository on this disk are taken only when asked for.
   env = { ...process.env, VEIN_REPO: `file://${vein}`, BLOOD_PKG_ALLOW_LOCAL: '1' }
 mkdirSync(out, { recursive: true })
@@ -34,16 +34,6 @@ const must = async (args, cwd) => {
   if (r.code) throw Error(`${args.join(' ')}\n${r.text}`)
   return r.text
 }
-const reachable = async url => {
-  for (let i = 0; i < 200; i++)
-    try {
-      return await fetch(url)
-    } catch {
-      await Bun.sleep(50)
-    }
-  throw Error('nothing answers at ' + url)
-}
-
 const started = []
 let b
 try {
@@ -91,13 +81,9 @@ try {
     readFileSync(join(app, 'dist/files/bridge.js'), 'utf8') === readFileSync(join(root, 'web/bridge.js'), 'utf8'),
   )
   started.push(
-    Bun.spawn([...command(join(app, 'dist/server')), String(PORT), 'dist/app.db', 'dist/files'], {
-      cwd: app,
-      stdout: 'ignore',
-      stderr: 'inherit',
-    }),
+    serve([...command(join(app, 'dist/server')), String(PORT), 'dist/app.db', 'dist/files'], { cwd: app }),
   )
-  await reachable(`http://127.0.0.1:${PORT}/`)
+  await answers(started.at(-1), `http://127.0.0.1:${PORT}/`, 10_000)
   b = await chromium.launch()
   const p = await b.newPage({ viewport: { width: 640, height: 360 } }),
     errs = [],
@@ -117,9 +103,9 @@ try {
   await p.screenshot({ path: join(out, 'new-built.png') })
 
   started.push(
-    Bun.spawn(['bun', 'run', 'dev', '--port', String(DEV)], { cwd: app, env, stdout: Bun.file(join(out, 'new.log')), stderr: 'inherit' }),
+    serve(['bun', 'run', 'dev', '--port', String(DEV)], { cwd: app, env, log: join(out, 'new.log') }),
   )
-  await reachable(`http://127.0.0.1:${DEV}/`)
+  await answers(started.at(-1), `http://127.0.0.1:${DEV}/`, 10_000)
   await p.goto(`http://127.0.0.1:${DEV}/`)
   await p.waitForFunction('window.ready', null, { timeout: 600_000 })
   const page = join(app, 'app/app.blood'),
