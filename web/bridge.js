@@ -259,6 +259,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         const d = await load(here)
         if (waiting.length) continue // the page has moved on since: ask again after that
         if (d?.kept) fill(RESTORE, d)
+        else if (d?.broke) behind = true
         else {
           to = d?.to ?? to
           gone = d?.gone ?? gone
@@ -278,13 +279,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       location.reload() // removed on another device
     else if (behind) follow()
   }
-  // The state of the page at `path`, or null when the server can't be reached.
+  // The state of the page at `path`, or null when the server can't be reached. `broke`: the app stopped while loading it.
   // With the mark `at` of what this page has, the answer leaves out a state that is the same.
   // One that never comes counts as none: a page that waited for it would show no changes any more.
   async function load(path, at = '') {
     try {
       const signal = AbortSignal.timeout(20_000)
       const r = await fetch(server.data, { signal, headers: { 'x-vein-path': path, 'x-vein-at': at, 'x-vein-by': me } })
+      if (r.headers.get('x-vein-broke')) return { broke: true }
       return r.ok ? await r.json() : null
     } catch {
       return null
@@ -320,7 +322,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         behind = true
         break
       } else if (d?.to) visit(d.to)
-      else if (d?.gone) location.reload()
+      // Asking again would stop the app again. Loaded whole, it shows what the app says of that.
+      else if (d?.gone || d?.broke) location.reload()
       else if (!d) {
         behind = true
         const next = Math.min(pause * 2, 30_000)

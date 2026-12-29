@@ -1,14 +1,16 @@
-/// For tests only: a server that keeps everything in memory. Who a visitor is, it takes on trust.
+/// For tests only: a server that keeps the notes in a database and the rest in memory. Who a visitor is, it takes on
+/// trust. `/boom`, `GET /crash` and the `crash` function each make a mistake that ends the program.
 ///
 /// A program connects at `/socket` with `authorization: Bearer <name>`, and `?watch=` names what it hears of, `x` when
 /// left out. It is greeted with `hello <name>`, then sent `said <line>` for each new line. What it sends is said, but
 /// `echo ...` comes straight back and `go` ends it.
 namespace probeserver
 
+@derive(sql.Row)
+struct Note { note: str }
+
 struct Kept {
     said: Vec<str> = []
-    /// Each note with whose it is.
-    notes: Vec<(str, str)> = []
     /// Programs that are no longer welcome.
     banned: Vec<str> = []
 }
@@ -18,25 +20,40 @@ service Store {
     fn said() -> Vec<str>
     fn keep(who: str, note: str)
     fn notes(who: str) -> Vec<str>
+    /// Writes a note and, with it not yet saved for good, reads past the end of a list.
+    fn crash(who: str)
     fn ban(who: str)
     fn banned(who: str) -> bool
 }
 
-layer Memory: Store {
+layer Memory: Store needs { sql.Db } {
     let state: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept {})
 
     fn say(line: str) { std.sync.Mutex.with<Kept, ()>(state, |mut k: Kept| { k.said.push(line.clone()) }) }
     fn said() -> Vec<str> { std.sync.Mutex.with<Kept, Vec<str>>(state, |mut k: Kept| -> Vec<str> { k.said.clone() }) }
-    fn keep(who: str, note: str) { std.sync.Mutex.with<Kept, ()>(state, |mut k: Kept| { k.notes.push((who.clone(), note.clone())) }) }
+    fn keep(who: str, note: str) {
+        let _ = try sql"INSERT INTO notes(who, note) VALUES($who, $note)".exec()
+    }
     fn notes(who: str) -> Vec<str> {
-        std.sync.Mutex.with<Kept, Vec<str>>(state, |mut k: Kept| -> Vec<str> {
-            let found: Vec<str> = []
-            for n in k.notes { if n.0 == who { found.push(n.1.clone()) } }
-            found
-        })
+        let found = sql"SELECT note FROM notes WHERE who = $who ORDER BY rowid".query_as<Note>() catch { _ => return [] }
+        found.map { n => n.note.clone() }
+    }
+    fn crash(who: str) {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                let _ = sql"INSERT INTO notes(who, note) VALUES($who, 'half saved')".exec()?
+                let _ = past_the_end()
+            }
+        }) catch { _ => () }
     }
     fn ban(who: str) { std.sync.Mutex.with<Kept, ()>(state, |mut k: Kept| { k.banned.push(who.clone()) }) }
     fn banned(who: str) -> bool { std.sync.Mutex.with<Kept, bool>(state, |mut k: Kept| -> bool { k.banned.contains(who) }) }
+}
+
+/// The mistake: the fourth of nothing.
+fn past_the_end() -> u64 {
+    let none: Vec<u64> = []
+    none[3]
 }
 
 fn visitor(visit: vein.Visit) -> str { visit.cookie("who") ?? "nobody" }
@@ -57,9 +74,15 @@ layer Live(): probe.Api needs { Store } {
     }
     fn peek(mut visit: vein.Visit) { visit.unchanged() }
     fn poke() {}
+    fn crash(mut visit: vein.Visit) fails { vein.Failed } { Store.crash(visitor(visit)) }
 }
 
-layer Probe(): vein.server.Backend needs { Store, probe.Api } {
+layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
+    fn tick() -> Vec<str> {
+        if failing { let _ = past_the_end() }
+        []
+    }
+
     fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
         let .Some(page) = probe.route(visit.path) else { return .None }
         let m = probe.Model { page: page.clone() }
@@ -72,6 +95,7 @@ layer Probe(): vein.server.Backend needs { Store, probe.Api } {
                 m.notes = Store.notes(who)
                 m.who = move who
             }
+            probe.Page.Boom => { let _ = past_the_end() }
             _ => ()
         }
         .Some(vein.server.drawn<probe.Model, probe.Msg, probe.Api.Reply>(visit, m))
@@ -85,6 +109,7 @@ layer Probe(): vein.server.Backend needs { Store, probe.Api } {
         match at {
             "POST /say" => Store.say(text(req))
             "POST /ban" => Store.ban(text(req))
+            "GET /crash" => { let _ = past_the_end() }
             _ => return .None
         }
         visit.changed("x")
@@ -124,17 +149,23 @@ layer Probe(): vein.server.Backend needs { Store, probe.Api } {
     }
 }
 
-/// `probeserver <port> <database file, unused> <folder of browser files> [no-sockets]`, the way `vein dev` starts one.
-pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+/// `probeserver <port> <database file> <folder of browser files> [no-sockets | fails-at-start]`, the way `vein dev`
+/// starts one.
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() < 3 { std.sys.Stdio.eprintln("usage: probeserver PORT DATABASE FILES [no-sockets]"); return 2 }
-        let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sockets: args.len() < 4 }
-        provide { vein.server.Uploads.None, Memory } {
-            provide { Live(), Probe() } {
-                vein.server.serve(settings) catch {
-                    vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
-                    e => fail e
+        let mode = if args.len() < 4 { "" } else { args[3].clone() }
+        let failing = mode == "fails-at-start"
+        let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sockets: mode != "no-sockets", tick_ms: if failing { .Some(10) } else { .None } }
+        provide { sql.sqlite.Open(args[1], .{}), vein.server.Uploads.None } {
+            let _ = sql"CREATE TABLE IF NOT EXISTS notes(who TEXT NOT NULL, note TEXT NOT NULL)".exec()?
+            provide { Memory } {
+                provide { Live(), Probe(failing) } {
+                    vein.server.serve(settings) catch {
+                        vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
+                        e => fail e
+                    }
                 }
             }
         }

@@ -115,10 +115,10 @@ fn calling(path: str, op: str) -> http.TestReq { http.TestReq.post("/_vein/call"
 fn line(n: u64) -> http.ConnId { http.ConnId { slot: n.to_u32(), gen: 1 } }
 
 test "a change reaches the pages that watch it, and no others" {
-    provide { std.sys.Fs.Empty, Uploads.None, std.sys.Random.Live, Rooms } {
+    provide { std.sys.Fs.Empty, Uploads.None, std.sys.Random.Live, std.sys.SystemProcess, Rooms } {
         provide { http.SseHub.Memory(http.SseHubConfig {}), Sockets.Kept, std.sys.Net.Live } {
             provide { Lines.Open } {
-                provide { Site("files", [], false), Ticks(.Some(1000), false) } {
+                provide { Site("files", [], false), Ticks(.Some(1000), false, false, .None) } {
                     Lines.open(line(0), "page a", "/a", ["/a"])
                     Lines.open(line(1), "page b", "/a", ["/b"])
                     Lines.open(line(2), "page any", "/any", [""])
@@ -153,7 +153,7 @@ test "a change reaches the pages that watch it, and no others" {
                     assert told(http.TestReq.post("/hook")) == ""
                     assert Lines.shown("page both", "/x") is .None
                 }
-                provide { Ticks(.None, false) } {
+                provide { Ticks(.None, false, false, .None) } {
                     let _ = http.Ticker.on_tick(1)
                     assert http.SseHub.drain_pending().is_empty()
                 }

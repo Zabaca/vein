@@ -435,18 +435,23 @@ fn reached(sites: Vec<str>, host: str) -> Option<str> {
     if is_local(host) { .Some("http://$host") } else { .None }
 }
 
+/// Vein's own addresses.
+fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/_vein/data", 0)?
+    b.add(.Post, "/_vein/act", 1)?
+    b.add(.Get, "/_vein/files/{file}", 2)?
+    b.add(.Post, "/_vein/call", 3)?
+    b.add(.Post, "/_vein/upload", 5)?
+    b.add(.Post, "/_vein/upload/{id}", 6)?
+    b.add(.Delete, "/_vein/upload/{id}", 7)?
+    b.add(.Get, "/_vein/live", 4, http.RoutePolicy { route_kind: .Sse })?
+}
+
+fn elsewhere() -> http.Response { http.Response.text(421, "This server doesn't answer to that address. If it should, add it to `sites`.\n") }
+
 /// The website as Blood's server runs it. `sites` are origins, as [[origin_of]] writes them.
 layer Site(files: str, sites: Vec<str>, sockets: bool): http.Exchange needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/_vein/data", 0)?
-        b.add(.Post, "/_vein/act", 1)?
-        b.add(.Get, "/_vein/files/{file}", 2)?
-        b.add(.Post, "/_vein/call", 3)?
-        b.add(.Post, "/_vein/upload", 5)?
-        b.add(.Post, "/_vein/upload/{id}", 6)?
-        b.add(.Delete, "/_vein/upload/{id}", 7)?
-        b.add(.Get, "/_vein/live", 4, http.RoutePolicy { route_kind: .Sse })?
-    }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { routes(mut b)? }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         answer(files, sites, sockets, meta.conn_id, req)
@@ -461,14 +466,15 @@ layer Site(files: str, sites: Vec<str>, sockets: bool): http.Exchange needs { Ba
     fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) { Lines.close(meta.conn_id) }
 }
 
-/// Asks the app for changes `every` so many milliseconds, when it wants to be asked, and looks after the sockets.
-layer Ticks(every: Option<u64>, sockets: bool): http.Ticker needs { Backend, Lines, Sockets, std.sys.Net } {
+/// Asks the app for changes `every` so many milliseconds, when it wants to be asked, looks after the sockets, and ends
+/// this process once `watcher`, the one that watches it, is gone. `paced`: the clock runs faster than the app asked for.
+layer Ticks(every: Option<u64>, paced: bool, sockets: bool, watcher: Option<u64>): http.Ticker needs { Backend, Lines, Sockets, std.sys.Net, std.sys.Process } {
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn on_tick(now_ms: u64) -> http.TickAction {
+        if watcher is .Some(pid) && (try std.sys.Process.kill(pid, 0)) is .Err(_) { std.sys.Process.exit(0) }
         if sockets { turn(now_ms) }
-        // With sockets the clock runs faster than the app asked for.
-        if every is .Some(ms) && (!sockets || now_ms >= next.load(std.sync.Ordering.Relaxed)) {
+        if every is .Some(ms) && (!paced || now_ms >= next.load(std.sync.Ordering.Relaxed)) {
             next.store(now_ms + ms, std.sync.Ordering.Relaxed)
             let changed = Backend.tick()
             if !changed.is_empty() { Lines.tell(changed, "") }
@@ -478,7 +484,7 @@ layer Ticks(every: Option<u64>, sockets: bool): http.Ticker needs { Backend, Lin
 }
 
 fn answer(files: str, sites: Vec<str>, sockets: bool, conn: http.ConnId, req: http.Request) -> http.Outcome needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs } {
-    let .Some(origin) = reached(sites, req.header("host") ?? "") else { return .Reply(http.Response.text(421, "This server doesn't answer to that address. If it should, add it to `sites`.\n")) }
+    let .Some(origin) = reached(sites, req.header("host") ?? "") else { return .Reply(elsewhere()) }
     // Every address outside `/_vein/` is the app's to answer.
     let own = (std.text.from_utf8_slice(req.path()) catch { _ => "" }).starts_with("/_vein/")
     if sockets && !own && wants_socket(req) { return connect(req, origin, conn) }
@@ -496,21 +502,46 @@ fn answer(files: str, sites: Vec<str>, sockets: bool, conn: http.ConnId, req: ht
     })
 }
 
-/// Serves the app until it is stopped.
-pub fn serve(settings: Settings) needs { Backend, Uploads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
+/// Serves the app until it is stopped. The program runs twice: see `supervise.blood`.
+pub fn serve(settings: Settings) needs { Backend, Uploads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
     let (addr, port) = listening(settings.listen)?
     if settings.tick_ms == .Some(0) { fail BadSettings { why: "`tick_ms` is 0: give the time between two ticks, or none" } }
     let sites: Vec<str> = []
     for s in settings.sites { sites.push(origin_of(s)?) }
+    match behind() {
+        .Some((own, watcher)) => serve_app(settings, move sites, own, watcher)?
+        .None => watch(settings, move sites, addr, port)?
+    }
+}
+
+/// The process that keeps the port and watches the one with the app in it.
+fn watch(settings: Settings, move sites: Vec<str>, addr: u32, port: u16) needs { Backend, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
     let listener = open(addr, port, settings.listen)?
+    defer std.sys.Net.close_quiet(move listener)
+    // Drawn now: once the app has met a mistake is no time to run more of it here.
+    let nobody = vein.Visit { path: "/", origin: "http://localhost" }
+    let error = Backend.document(nobody, Backend.problem(nobody, 500))
+    provide { http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None } {
+        provide { Ahead.Watching(error) } {
+            if !Ahead.begin() { fail BadSettings { why: "the app stopped as soon as it was started, $STARTS times in a row, so it is not started again" } }
+            provide { Watched(settings.files, sites, settings.sockets), Carrying() } {
+                http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(CARRY_MS) })?
+            }
+        }
+    }
+}
+
+/// The process with the app in it, listening for the watching one alone.
+fn serve_app(settings: Settings, move sites: Vec<str>, port: u16, watcher: u64) needs { Backend, Uploads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
+    let listener = open(http.LOOPBACK, port, "$port")?
     defer std.sys.Net.close_quiet(move listener)
     provide { http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None } {
         provide { Sockets.Kept } {
             provide { Lines.Open } {
-                provide { Site(settings.files, sites, settings.sockets), Ticks(settings.tick_ms, settings.sockets) } {
-                    let quickest = settings.tick_ms ?? TURN_MS
-                    let tick_ms: Option<u64> = if !settings.sockets { settings.tick_ms } else { .Some(if quickest < TURN_MS { quickest } else { TURN_MS }) }
-                    http.serve_exchange_on(listener, http.ServeOptions { tick_ms })?
+                let quickest = if settings.sockets && (settings.tick_ms ?? TURN_MS) >= TURN_MS { TURN_MS } else { settings.tick_ms ?? ALONE_MS }
+                let tick_ms = if quickest < ALONE_MS { quickest } else { ALONE_MS }
+                provide { Site(settings.files, sites, settings.sockets), Ticks(settings.tick_ms, settings.tick_ms != .Some(tick_ms), settings.sockets, .Some(watcher)) } {
+                    http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(tick_ms) })?
                 }
             }
         }

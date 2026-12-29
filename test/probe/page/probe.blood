@@ -2,7 +2,7 @@
 namespace probe
 
 @derive(std.Json, vein.Msg, Eq, Show)
-pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke }
+pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash }
 
 @derive(std.Json, Eq, Show)
 pub enum Page {
@@ -17,6 +17,8 @@ pub enum Page {
     Y
     /// What only this visitor sees.
     Me
+    /// Loading it is a mistake that ends the program, on the server.
+    Boom
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -26,6 +28,7 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/x" { return .Some(Page.X) }
     if path == "/y" { return .Some(Page.Y) }
     if path == "/me" { return .Some(Page.Me) }
+    if path == "/boom" { return .Some(Page.Boom) }
     .None
 }
 
@@ -38,6 +41,8 @@ pub service Api {
     fn peek(mut visit: vein.Visit)
     /// Changes nothing either, but doesn't say so.
     fn poke()
+    /// Saves half of something and then makes a mistake that ends the program.
+    fn crash(mut visit: vein.Visit) fails { vein.Failed }
 }
 
 @derive(vein.Model)
@@ -59,6 +64,8 @@ pub struct Model {
     typed: str = ""
     note: str = ""
     entered: u64 = 0
+    /// What was said of a call that failed.
+    broke: str = ""
 }
 
 impl vein.Program<Msg, Api.Reply> for Model {
@@ -89,16 +96,20 @@ impl vein.Program<Msg, Api.Reply> for Model {
                 <li><button @click=${Msg.Peek}>Peek</button> <button @click=${Msg.Poke}>Poke</button></li></ul>
                 """
             }
+            Page.Boom => vein"""
+                <article><h1>Boom</h1></article>
+                """
             Page.Me => {
                 let notes = std.text.join(m.notes, "; ")
                 vein"""
                 <footer><h1>${m.who}</h1><p id="notes">$notes</p>
-                <input aria-label="Note" value="${m.note}" @input=${Msg.Note}> <button @click=${Msg.Keep}>Keep</button></footer>
+                <input aria-label="Note" value="${m.note}" @input=${Msg.Note}> <button @click=${Msg.Keep}>Keep</button>
+                <button @click=${Msg.Crash}>Crash</button> <p id="broke">${m.broke}</p></footer>
                 """
             }
         }
         vein"""
-        <nav><a href="/">Home</a> <a href="/write">Write</a> <a href="/plain">Plain</a> <a href="/x">X</a></nav>$shown
+        <nav><a href="/">Home</a> <a href="/write">Write</a> <a href="/plain">Plain</a> <a href="/x">X</a> <a href="/boom">Boom</a></nav>$shown
         """
     }
 
@@ -112,10 +123,13 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.Keep => Api.Ask.keep(mut ev, m.note.clone())
             Msg.Peek => Api.Ask.peek(mut ev)
             Msg.Poke => Api.Ask.poke(mut ev)
+            Msg.Crash => Api.Ask.crash(mut ev)
         }
     }
 
-    fn reply(mut m: Model, move r: Api.Reply) {}
+    fn reply(mut m: Model, move r: Api.Reply) {
+        if r is .CrashFailed { m.broke = "Something went wrong" }
+    }
 
     fn failed(mut m: Model, msg: Msg, value: str) {}
 

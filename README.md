@@ -202,6 +202,22 @@ layer App(): vein.server.Backend needs { Messages } {
 
 An app that writes none of these gets plain ones. [`examples/todoserver/server.blood`](examples/todoserver/server.blood) has all of them.
 
+## When the app has a mistake
+
+Reading past the end of a list, a number below zero or a failed `assert` is a trap, and in Blood 0.0.25 a trap ends the whole program: it can't be caught for one request. So `serve` runs your program twice. The first process keeps the port and passes each request to the second, which has your app in it, and starts that one again when it stops.
+
+- The one whose request met the mistake gets an error page (`problem` with 500), or the call fails and the app is told. What went wrong, and where, is printed each time.
+- Everyone else waits the moment it takes to start again. Their requests are then answered, and open pages stay as they are, with what is typed in them.
+- A program on a socket is cut off and has to connect again.
+- An app that stops three times in a row by itself, just after it was started, is not started again.
+
+What it doesn't protect from:
+
+- **What the app keeps in memory is gone.** What is in the database is kept, and a transaction that was cut off leaves nothing behind.
+- **A request that loops or waits for ever** still holds up every visitor. So does one that asks the app's own address for something.
+- **A mistake anyone can reach** can be reached again and again, and each time everyone waits for the app to start.
+- **`main` runs in both processes**, and again at every restart. What it does before `serve` has to bear that, as a migration does.
+
 ## Where it listens
 
 The app's `main` says how to reach it:
@@ -280,6 +296,7 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 - Components with their own state don't exist yet.
 - Live pages are for one server process: a second one wouldn't hear of the first one's changes.
 - If the server can't be reached, a link leads to the browser's own error page.
+- A mistake in the app's code restarts the process it is in: [see above](#when-the-app-has-a-mistake).
 
 ## License
 

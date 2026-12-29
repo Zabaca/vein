@@ -83,6 +83,7 @@ const together = [
   ['counter.mjs'],
   ['sockets.mjs'],
   ['probe.mjs'],
+  ['mistakes.mjs'],
 ]
 // SKIP names checks to leave out, such as SKIP=dev.mjs.
 const skip = (process.env.SKIP ?? '').split(',')

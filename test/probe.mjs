@@ -3,6 +3,7 @@
 import { chromium, devices } from 'playwright'
 import { command } from '../tools/blood.mjs'
 import { answers, out, serve } from './lib.mjs'
+import { rmSync } from 'fs'
 
 const cwd = out + '/probe',
   PORT = 27863,
@@ -12,7 +13,8 @@ const ok = (n, c, x = '') => {
   if (!c) bad++
   console.log(c ? 'ok  ' : 'FAIL', n, c ? '' : x)
 }
-const srv = serve([...command('./probeserver'), String(PORT), 'none.db', 'files'], { cwd })
+for (const x of ['', '-wal', '-shm']) rmSync(cwd + '/probe.db' + x, { force: true })
+const srv = serve([...command('./probeserver'), String(PORT), 'probe.db', 'files'], { cwd })
 await answers(srv, u)
 const b = await chromium.launch(),
   errs = []
