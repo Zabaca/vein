@@ -1,0 +1,12 @@
+/// The server of the smallest app the checks need. It is for tests only, not an example.
+Package {
+    name: "probeserver"
+    src: "."
+    entry: "probeserver.main"
+    deps: [
+        Dep { name: "vein" }
+        Dep { name: "probe" }
+        Dep { name: "vein.server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

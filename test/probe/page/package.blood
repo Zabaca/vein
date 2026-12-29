@@ -1,0 +1,9 @@
+/// The page of the smallest app the checks need. It is for tests only, not an example.
+Package {
+    name: "probe"
+    src: "."
+    entry: "probe.root"
+    caps: []
+    deps: [Dep { name: "html", source: .Blood }, Dep { name: "vein" }]
+    ffi: Ffi { symbols: ["vein"] }
+}

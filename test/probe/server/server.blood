@@ -1,0 +1,143 @@
+/// For tests only: a server that keeps everything in memory. Who a visitor is, it takes on trust.
+///
+/// A program connects at `/socket` with `authorization: Bearer <name>`, and `?watch=` names what it hears of, `x` when
+/// left out. It is greeted with `hello <name>`, then sent `said <line>` for each new line. What it sends is said, but
+/// `echo ...` comes straight back and `go` ends it.
+namespace probeserver
+
+struct Kept {
+    said: Vec<str> = []
+    /// Each note with whose it is.
+    notes: Vec<(str, str)> = []
+    /// Programs that are no longer welcome.
+    banned: Vec<str> = []
+}
+
+service Store {
+    fn say(line: str)
+    fn said() -> Vec<str>
+    fn keep(who: str, note: str)
+    fn notes(who: str) -> Vec<str>
+    fn ban(who: str)
+    fn banned(who: str) -> bool
+}
+
+layer Memory: Store {
+    let state: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept {})
+
+    fn say(line: str) { std.sync.Mutex.with<Kept, ()>(state, |mut k: Kept| { k.said.push(line.clone()) }) }
+    fn said() -> Vec<str> { std.sync.Mutex.with<Kept, Vec<str>>(state, |mut k: Kept| -> Vec<str> { k.said.clone() }) }
+    fn keep(who: str, note: str) { std.sync.Mutex.with<Kept, ()>(state, |mut k: Kept| { k.notes.push((who.clone(), note.clone())) }) }
+    fn notes(who: str) -> Vec<str> {
+        std.sync.Mutex.with<Kept, Vec<str>>(state, |mut k: Kept| -> Vec<str> {
+            let found: Vec<str> = []
+            for n in k.notes { if n.0 == who { found.push(n.1.clone()) } }
+            found
+        })
+    }
+    fn ban(who: str) { std.sync.Mutex.with<Kept, ()>(state, |mut k: Kept| { k.banned.push(who.clone()) }) }
+    fn banned(who: str) -> bool { std.sync.Mutex.with<Kept, bool>(state, |mut k: Kept| -> bool { k.banned.contains(who) }) }
+}
+
+fn visitor(visit: vein.Visit) -> str { visit.cookie("who") ?? "nobody" }
+
+fn program(visit: vein.Visit) -> str {
+    let header = visit.header("authorization") ?? ""
+    if !header.starts_with("Bearer ") { return "" }
+    header["Bearer ".len()..header.len()].clone()
+}
+
+fn text(req: http.Request) -> str { std.text.from_utf8_slice(req.body_bytes()) catch { _ => "" } }
+
+layer Live(): probe.Api needs { Store } {
+    fn keep(mut visit: vein.Visit, note: str) {
+        let who = visitor(visit)
+        Store.keep(who, note)
+        visit.changed("who $who")
+    }
+    fn peek(mut visit: vein.Visit) { visit.unchanged() }
+    fn poke() {}
+}
+
+layer Probe(): vein.server.Backend needs { Store, probe.Api } {
+    fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
+        let .Some(page) = probe.route(visit.path) else { return .None }
+        let m = probe.Model { page: page.clone() }
+        match page {
+            probe.Page.X => { visit.watch("x"); m.said = Store.said() }
+            probe.Page.Y => { visit.watch("y"); m.said = Store.said() }
+            probe.Page.Me => {
+                let who = visitor(visit)
+                visit.watch("who $who")
+                m.notes = Store.notes(who)
+                m.who = move who
+            }
+            _ => ()
+        }
+        .Some(vein.server.drawn<probe.Model, probe.Msg, probe.Api.Reply>(visit, m))
+    }
+
+    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } { fail vein.server.Refused {} }
+
+    fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch } { probe.Api.Wire.serve(call, mut visit)? }
+
+    fn route(mut visit: vein.Visit, at: str, req: http.Request) -> Option<http.Response> fails { vein.Failed } {
+        match at {
+            "POST /say" => Store.say(text(req))
+            "POST /ban" => Store.ban(text(req))
+            _ => return .None
+        }
+        visit.changed("x")
+        .Some(http.Response.status(204))
+    }
+
+    fn connect(mut visit: vein.Visit) -> Option<vein.server.Welcome> fails { vein.Failed } {
+        if visit.path != "/socket" { return .None }
+        let who = program(visit)
+        if who.is_empty() { return .None }
+        visit.watch(visit.param("watch") ?? "x")
+        .Some(vein.server.Welcome { who: who.clone() })
+    }
+
+    fn news(visit: vein.Visit, mut known: str) -> Option<Vec<str>> fails { vein.Failed } {
+        let who = program(visit)
+        if Store.banned(who) { return .None }
+        let said = Store.said()
+        let out: Vec<str> = []
+        // How many lines it has, once it has been greeted.
+        if known.is_empty() {
+            out.push("hello $who")
+        } else {
+            let had = std.num.parse_u64(known) catch { _ => fail vein.Failed {} }
+            for i in had..said.len() { out.push("said ${said[i]}") }
+        }
+        known = "${said.len()}"
+        .Some(move out)
+    }
+
+    fn heard(mut visit: vein.Visit, mut known: str, text: str) -> Option<Vec<str>> fails { vein.Failed } {
+        if text == "go" { return .None }
+        if text.starts_with("echo ") { return .Some([text.clone()]) }
+        Store.say("${program(visit)}: $text")
+        visit.changed("x")
+        .Some([])
+    }
+}
+
+/// `probeserver <port> <database file, unused> <folder of browser files> [no-sockets]`, the way `vein dev` starts one.
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 { std.sys.Stdio.eprintln("usage: probeserver PORT DATABASE FILES [no-sockets]"); return 2 }
+        let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sockets: args.len() < 4 }
+        provide { vein.server.Uploads.None, Memory } {
+            provide { Live(), Probe() } {
+                vein.server.serve(settings) catch {
+                    vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
+                    e => fail e
+                }
+            }
+        }
+        0
+    }
+}

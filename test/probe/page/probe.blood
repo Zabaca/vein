@@ -1,0 +1,128 @@
+/// One page for each thing the checks look at, and nothing more. For tests only.
+namespace probe
+
+@derive(std.Json, vein.Msg, Eq, Show)
+pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke }
+
+@derive(std.Json, Eq, Show)
+pub enum Page {
+    /// Fields of the page's own, and a box that takes Enter.
+    Home
+    /// A textarea with `autofocus`, with words in it already.
+    Write
+    /// A title and nothing to type in.
+    Plain
+    /// Watches `x`, and `y`.
+    X
+    Y
+    /// What only this visitor sees.
+    Me
+}
+
+pub fn route(path: str) -> Option<Page> {
+    if path == "/" { return .Some(Page.Home) }
+    if path == "/write" { return .Some(Page.Write) }
+    if path == "/plain" { return .Some(Page.Plain) }
+    if path == "/x" { return .Some(Page.X) }
+    if path == "/y" { return .Some(Page.Y) }
+    if path == "/me" { return .Some(Page.Me) }
+    .None
+}
+
+/// What only the server can do.
+@derive(vein.Remote)
+pub service Api {
+    /// Keeps a note for this visitor alone.
+    fn keep(mut visit: vein.Visit, note: str)
+    /// Only reads, and says so.
+    fn peek(mut visit: vein.Visit)
+    /// Changes nothing either, but doesn't say so.
+    fn poke()
+}
+
+@derive(vein.Model)
+pub struct Model {
+    @vein.Model(server: true)
+    page: Page = Page.Home
+    /// What has been said, for `X` and `Y`.
+    @vein.Model(server: true)
+    said: Vec<str> = []
+    @vein.Model(server: true)
+    who: str = ""
+    /// This visitor's notes.
+    @vein.Model(server: true)
+    notes: Vec<str> = []
+    /// Taken along to the next page by `moved`.
+    carried: str = ""
+    /// Starts afresh on every page.
+    own: str = ""
+    typed: str = ""
+    note: str = ""
+    entered: u64 = 0
+}
+
+impl vein.Program<Msg, Api.Reply> for Model {
+    fn start() -> Model { Model {} }
+
+    fn title(m: Model) -> str { "Probe" }
+
+    fn draw(m: Model, mut page: vein.Page) -> html.Html {
+        // Each kind of page has an element of its own, so that going from one to another brings new fields.
+        let shown = match m.page {
+            Page.Home => vein"""
+                <div><h1>Home</h1>
+                <input aria-label="Carried" value="${m.carried}" @input=${Msg.Carried}>
+                <input aria-label="Own" value="${m.own}" @input=${Msg.Own}>
+                <textarea aria-label="Box" @input=${Msg.Typed} @keydown.enter=${Msg.Entered}>\n${m.typed}</textarea>
+                <p id="entered">${"${m.entered}"}</p></div>
+                """
+            Page.Write => vein"""
+                <section><h1>Write</h1><textarea autofocus aria-label="Words">Some words</textarea></section>
+                """
+            Page.Plain => vein"""
+                <article><h1>Plain</h1></article>
+                """
+            Page.X | Page.Y => {
+                let lines = std.text.join(m.said, "; ")
+                vein"""
+                <ul><h1>Said</h1><li id="said">$lines</li>
+                <li><button @click=${Msg.Peek}>Peek</button> <button @click=${Msg.Poke}>Poke</button></li></ul>
+                """
+            }
+            Page.Me => {
+                let notes = std.text.join(m.notes, "; ")
+                vein"""
+                <footer><h1>${m.who}</h1><p id="notes">$notes</p>
+                <input aria-label="Note" value="${m.note}" @input=${Msg.Note}> <button @click=${Msg.Keep}>Keep</button></footer>
+                """
+            }
+        }
+        vein"""
+        <nav><a href="/">Home</a> <a href="/write">Write</a> <a href="/plain">Plain</a> <a href="/x">X</a></nav>$shown
+        """
+    }
+
+    fn on(mut m: Model, move msg: Msg, mut ev: vein.Event) {
+        match msg {
+            Msg.Carried => m.carried = ev.value.clone()
+            Msg.Own => m.own = ev.value.clone()
+            Msg.Typed => m.typed = ev.value.clone()
+            Msg.Entered => m.entered += 1
+            Msg.Note => m.note = ev.value.clone()
+            Msg.Keep => Api.Ask.keep(mut ev, m.note.clone())
+            Msg.Peek => Api.Ask.peek(mut ev)
+            Msg.Poke => Api.Ask.poke(mut ev)
+        }
+    }
+
+    fn reply(mut m: Model, move r: Api.Reply) {}
+
+    fn failed(mut m: Model, msg: Msg, value: str) {}
+
+    fn moved(mut m: Model, was: Model) { m.carried = was.carried.clone() }
+}
+
+@export("vein")
+pub fn run(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 { vein.run<Model, Msg, Api.Reply>(op, app, a, b, mut out) }
+
+pub fn root() {}
