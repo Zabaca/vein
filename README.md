@@ -297,6 +297,21 @@ What it doesn't protect from:
 - **A mistake anyone can reach** can be reached again and again, and each time everyone waits for the app to start.
 - **`main` runs in both processes**, and again at every restart. What it does before `serve` has to bear that, as a migration does.
 
+**What it costs.** Requests that reach the app are passed on over one kept connection, and answered at about half the rate of a single process or less. Static files don't pay it, as the first process serves them itself. Requests a second, with the app's process alone beside the two:
+
+| Processors | Connections | hello | one read | one write |
+|---|---|---|---|---|
+| 1 | 1 | 1588 of 3192 (50%) | 1289 of 2663 (48%) | 1213 of 1835 (66%) |
+| 1 | 16 | 1728 of 6386 (27%) | 1569 of 4138 (38%) | 1349 of 2844 (47%) |
+| 1 | 64 | 1825 of 6099 (30%) | 1669 of 4071 (41%) | 1251 of 2588 (48%) |
+| 2 | 1 | 1639 of 3207 (51%) | 1564 of 2792 (56%) | 1118 of 2107 (53%) |
+| 2 | 16 | 2026 of 6724 (30%) | 1630 of 4668 (35%) | 1284 of 2882 (45%) |
+| 2 | 64 | 1795 of 6009 (30%) | 1648 of 4568 (36%) | 1400 of 2828 (49%) |
+
+The middle one of 6 rounds, on a virtual x86-64 Linux machine with 2 CPUs and 3 GB where system calls are slow, so compare the figures with each other and not their size. `bun test/bench.mjs` measures it. More than 2 processors haven't been tried.
+
+Most of the rest goes to taking requests one at a time. A process that has 16 waiting takes several each time it wakes. Here each one wakes the app's process and then the first one again, and is read and written by both. That is also what tells which request the app stopped at.
+
 ## Where it listens
 
 The app's `main` says how to reach it:

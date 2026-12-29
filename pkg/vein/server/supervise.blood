@@ -22,6 +22,9 @@ const SOON_MS: u64 = 5000
 /// The largest answer of the app that is passed on.
 const LARGEST_ANSWER: u64 = 1_073_741_824
 const BROKE: str = "x-vein-broke"
+/// A kept connection that has been quiet this long is replaced before it is used: the app's server closes one after a
+/// minute, and a request sent into a closed one would look like one the app stopped at.
+const KEPT_MS: u64 = 5000
 
 /// The port to listen on and the process to watch, in the app's process. None in the one that watches.
 fn behind() -> Option<(u16, u64)> needs { std.sys.Env } {
@@ -53,7 +56,16 @@ struct Tunnel {
     to_out: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
+/// The connection to the app's process that requests are passed on over, one after another, and what waits on it.
+struct Kept {
+    fd: std.os.Fd
+    poller: std.sys.Poller
+    events: Vec<std.sys.PollEvent> = []
+    used_ms: u64 = 0
+}
+
 struct Front {
+    line: Option<Kept> = .None
     app: Option<std.sys.IoChild> = .None
     port: u16 = 0
     started_ms: u64 = 0
@@ -69,13 +81,15 @@ struct Front {
 
 /// How the app answered a request that was passed on.
 enum Passed {
-    Answer { reply: http.Reply }
+    Answer { reply: http.Response }
     /// The app stopped at it, and has been started again.
     Broke
 }
 
 /// Starts the app's process and waits until it listens. False when it stopped first.
 fn Front.start(mut f: Front) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    // It led to the process before.
+    drop_line(std.mem.replace(mut f.line, .None))
     f.port = free_port()
     let argv: Vec<str> = [std.sys.Process.self_path() catch { e => { give_up_on("can't find the app's own program: $e"); "" } }]
     for a in std.os.args() { argv.push(a.clone()) }
@@ -271,17 +285,104 @@ fn close_poller(mut p: std.sys.Poller) needs { std.sys.Poll } {
     let _ = try std.sys.Poll.close(mut p)
 }
 
-/// Passes a request on and reads the whole answer. The app's process closes the connection after it.
+/// Passes a request on over the kept connection and reads the whole answer. A connection that breaks off before that
+/// tells that the app stopped at this request.
 fn Front.pass(mut f: Front, ask: [u8]) -> Passed needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
     if f.ended() is .Some(exit) { f.revive(exit, true) }
-    let got = std.bytes.Bytes.new()
-    if dial(f.port) is .Some(fd) {
-        if (try std.sys.Net.send(fd, ask)) is .Ok(_) { while f.more(fd, mut got) {} }
-        drop_fd(fd)
+    match f.line_for_next() {
+        .Some(held) => {
+            let line = move held
+            let got = std.bytes.Bytes.new()
+            if (try std.sys.Net.send(line.fd, ask)) is .Ok(_) {
+                loop {
+                    if answered(mut got) is .Some((reply, keep)) {
+                        if keep {
+                            line.used_ms = now_ms()
+                            drop_line(std.mem.replace(mut f.line, .Some(move line)))
+                        } else {
+                            hang_up(move line)
+                        }
+                        return .Answer { reply: move reply }
+                    }
+                    if !f.hear(mut line, mut got) { break }
+                }
+            }
+            hang_up(move line)
+            // One that ends with the connection, and doesn't say how long it is.
+            if whole_reply(got.view_of()) is .Some(reply) { return .Answer { reply: relayed(reply.status, reply.headers, reply.body.clone()) } }
+        }
+        .None => ()
     }
-    if whole_reply(got.view_of()) is .Some(reply) { return .Answer { reply: move reply } }
     if f.ending() is .Some(exit) { f.revive(exit, false) }
     .Broke
+}
+
+/// The kept connection, or a new one. None when the app takes none.
+fn Front.line_for_next(mut f: Front) -> Option<Kept> needs { std.sys.Net, std.sys.Poll } {
+    match std.mem.replace(mut f.line, .None) {
+        .Some(held) => {
+            let line = move held
+            if now_ms() - line.used_ms < KEPT_MS { return .Some(move line) }
+            hang_up(move line)
+        }
+        .None => ()
+    }
+    let .Some(fd) = dial(f.port) else { return .None }
+    let poller = std.sys.Poll.open() catch { _ => { drop_fd(fd); return .None } }
+    let line = Kept { fd: move fd, poller: move poller }
+    let raw = line.fd.borrow().raw_fd()
+    if (try std.sys.Poll.register(mut line.poller, raw, std.sys.Token { raw: 0 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))) is .Err(_) {
+        hang_up(move line)
+        return .None
+    }
+    .Some(move line)
+}
+
+fn hang_up(move line: Kept) needs { std.sys.Net, std.sys.Poll } {
+    let Kept { fd, poller, .. } = move line
+    let queue = move poller
+    close_poller(mut queue)
+    drop_fd(move fd)
+}
+
+fn drop_line(move held: Option<Kept>) needs { std.sys.Net, std.sys.Poll } {
+    match move held {
+        .Some(line) => hang_up(move line)
+        .None => ()
+    }
+}
+
+/// Waits for more on the kept connection, as [[Front.more]] does on one of its own.
+fn Front.hear(mut f: Front, mut line: Kept, mut got: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals } {
+    loop {
+        let ready = std.sys.Poll.wait(mut line.poller, mut line.events, .Some(100_000_000)) catch { _ => return false }
+        // Looked for only while the app is slow to answer: the server's tick looks too, between requests.
+        if ready == 0 { f.obey(); continue }
+        let n = std.sys.Net.recv_upto(line.fd, mut got, 65_536) catch { _ => return false }
+        return n > 0
+    }
+}
+
+/// The answer in `got`, once it is all there as its length says, and whether the connection stays open after it.
+fn answered(mut got: std.bytes.Bytes) -> Option<(http.Response, bool)> {
+    let .Some(end) = head_end(got.view_of()) else { return .None }
+    let head = http.parse_reply_head(got.view_of(), false) catch { _ => return .None }
+    let length: Option<u64> = .None
+    let keep = true
+    for line in std.text.split(head.headers, "\n") {
+        let .Some((name, value)) = cut(line, ":") else { continue }
+        let low = name.lower()
+        if low == "content-length" { length = .Some(std.num.parse_u64(value.trim()) catch { _ => return .None }) }
+        if low == "connection" && value.trim().lower() == "close" { keep = false }
+    }
+    if head.status == 204 || head.status == 304 { length = .Some(0) }
+    let .Some(length) = length else { return .None }
+    if got.len() - end < length { return .None }
+    // Nothing should follow. If something does, the connection is not to be used again.
+    if got.len() - end > length { keep = false }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(got.view_of()[end..end + length])
+    .Some((relayed(head.status, head.headers, std.bytes.Bytes.into_vec(move body)), keep))
 }
 
 /// The answer in `bytes`, once all of it is there.
@@ -316,9 +417,9 @@ fn head_end(bytes: [u8]) -> Option<u64> {
     .None
 }
 
-/// The request as it came, to be sent on. The connection is the app's process's to close, unless it is to become a
-/// WebSocket, and the body is as long as what follows.
-fn resent(req: http.Request, upgrade: bool) -> Vec<u8> {
+/// The request as it came, to be sent on. The connection is the app's process's to close, unless it is `kept` for the
+/// next one or is to become a WebSocket, and the body is as long as what follows.
+fn resent(req: http.Request, upgrade: bool, kept: bool) -> Vec<u8> {
     let raw = req.rx.view_of()
     let at = req.head().target.off.to_u64()
     // The request line starts with the method, before the target.
@@ -347,7 +448,7 @@ fn resent(req: http.Request, upgrade: bool) -> Vec<u8> {
         i = end + 1
     }
     let body = req.body_bytes()
-    if !upgrade { out.push_str("connection: close\r\n") }
+    if !upgrade && !kept { out.push_str("connection: close\r\n") }
     if body.len() > 0 || !(req.method() is .Get || req.method() is .Head) { out.push_str("content-length: ${body.len()}\r\n") }
     out.push_str("\r\n")
     out.push_bytes(body)
@@ -355,9 +456,9 @@ fn resent(req: http.Request, upgrade: bool) -> Vec<u8> {
 }
 
 /// The app's answer, as this server's own.
-fn relayed(move reply: http.Reply) -> http.Response {
-    let out = http.Response { status: reply.status, content_type: "", headers: "", body: http.Body.Bytes(reply.body.clone()) }
-    for line in std.text.split(reply.headers, "\n") {
+fn relayed(status: u16, headers: str, move body: Vec<u8>) -> http.Response {
+    let out = http.Response { status, content_type: "", headers: "", body: http.Body.Bytes(move body) }
+    for line in std.text.split(headers, "\n") {
         let .Some((name, value)) = cut(line, ":") else { continue }
         let low = name.lower()
         if low == "connection" || low == "content-length" || low == "transfer-encoding" || low == "keep-alive" || low == "date" { continue }
@@ -383,8 +484,9 @@ service Ahead {
 }
 
 /// Lets go of what is in hand once serving has ended.
-fn finish(move state: std.sync.Mutex<Front>) needs { std.sys.Process, std.sys.Signals } {
-    let Front { app, signals, .. } = std.sync.Mutex.into_inner(move state)
+fn finish(move state: std.sync.Mutex<Front>) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals } {
+    let Front { line, app, signals, .. } = std.sync.Mutex.into_inner(move state)
+    drop_line(move line)
     drop_child(move app)
     close_signals(move signals)
 }
@@ -413,8 +515,8 @@ layer Ahead.Watching(error: html.Html): Ahead needs { http.SseHub, std.sys.Net, 
         std.sync.Mutex.with<Front, http.Outcome>(state, |mut f: Front| -> http.Outcome {
             if socket { return f.join(req, conn, error) }
             if req.route_id == 4 { return f.watch_line(req, conn, error) }
-            match f.pass(resent(req, false).view_of()) {
-                .Answer { reply } => .Reply(relayed(move reply))
+            match f.pass(resent(req, false, true).view_of()) {
+                .Answer { reply } => .Reply(move reply)
                 .Broke => .Reply(broke(req, error))
             }
         })
@@ -465,7 +567,7 @@ fn drop_raw(fd: i32) needs { std.sys.Net } { if fd >= 0 { std.sys.Net.close_quie
 /// Opens a page's live line: the server here holds the page's end, and hears from the app's.
 fn Front.watch_line(mut f: Front, req: http.Request, conn: http.ConnId, error: html.Html) -> http.Outcome needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
     if f.ended() is .Some(exit) { f.revive(exit, true) }
-    let ask = resent(req, false)
+    let ask = resent(req, false, false)
     let open = http.Outcome.Sse { head: http.ResponseHead.sse(), config: http.SseConfig { heartbeat_ms: 25_000 } }
     match f.open_line(ask.view_of()) {
         .Line { fd, early } => {
@@ -473,7 +575,7 @@ fn Front.watch_line(mut f: Front, req: http.Request, conn: http.ConnId, error: h
             f.streams.push(Stream { conn, ask: move ask, fd })
             open
         }
-        .Refused { reply } => .Reply(relayed(move reply))
+        .Refused { reply } => .Reply(relayed(reply.status, reply.headers, reply.body.clone()))
         .Broken => {
             let .Some(exit) = f.ending() else { return .Reply(broke(req, error)) }
             f.revive(exit, false)
@@ -514,7 +616,7 @@ fn Front.join(mut f: Front, req: http.Request, conn: http.ConnId, error: html.Ht
     if f.ended() is .Some(exit) { f.revive(exit, true) }
     // The server uses a slot again only once the connection that had it is gone.
     f.tunnels.retain { t => t.conn.slot != conn.slot || t.out_fd != -1 }
-    let ask = resent(req, true)
+    let ask = resent(req, true, false)
     let .Some(fd) = dial(f.port) else { return .Reply(broke(req, error)) }
     let got = std.bytes.Bytes.new()
     if (try std.sys.Net.send(fd, ask.view_of())) is .Ok(_) {
@@ -531,7 +633,7 @@ fn Front.join(mut f: Front, req: http.Request, conn: http.ConnId, error: html.Ht
         loop {
             if whole_reply(got.view_of()) is .Some(reply) {
                 drop_fd(fd)
-                return .Reply(relayed(move reply))
+                return .Reply(relayed(reply.status, reply.headers, reply.body.clone()))
             }
             if !f.more(fd, mut got) { break }
         }
