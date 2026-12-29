@@ -104,7 +104,28 @@ bun run dev</code></pre>
       </fieldset>
     </div>
     <p class="note">tick one and the other follows. this is a drawing with a few lines of script, not Vein running.</p>
-    <p class="fact">a tick in a list of 1,000 takes the server about <span class="stamp unit">0.3 ms</span> and sends 0.1 KB back.</p>
+    <p class="fact">8,000 pages open at once, each waiting to hear of a change, take the server <span class="stamp unit">28 MB</span> of memory.</p>
+    <p class="fact">a tick in a list of 1,000 takes the server about <span class="stamp unit">0.8 ms</span>, and 0.1 KB answers it.</p>
+  </div>
+</section>
+
+<section aria-labelledby="h-small">
+  <div class="side">
+    <h2 id="h-small">small and light</h2>
+    <p>the todo example, against the same app in Next.js. shorter is better.</p>
+  </div>
+  <div class="chart wide">
+    <p class="key"><span class="swatch vein"></span>Vein <span class="swatch react"></span>Next.js</p>
+    <h3>memory when idle</h3>
+    <div class="row"><span>Vein</span><div class="bar" aria-hidden="true"><i style="--ms:15;--of:103"></i></div><b>15 MB</b></div>
+    <div class="row react"><span>Next.js</span><div class="bar" aria-hidden="true"><i style="--ms:103;--of:103"></i></div><b>103 MB</b></div>
+    <h3>size to install, with all it needs to run</h3>
+    <div class="row"><span>Vein</span><div class="bar" aria-hidden="true"><i style="--ms:6.6;--of:157"></i></div><b>6.6 MB</b></div>
+    <div class="row react"><span>Next.js</span><div class="bar" aria-hidden="true"><i style="--ms:157;--of:157"></i></div><b>157 MB</b></div>
+    <h3>from start to the first page</h3>
+    <div class="row"><span>Vein</span><div class="bar" aria-hidden="true"><i style="--ms:10;--of:256"></i></div><b>10 ms</b></div>
+    <div class="row react"><span>Next.js</span><div class="bar" aria-hidden="true"><i style="--ms:256;--of:256"></i></div><b>256 ms</b></div>
+    <p class="note">Vein at 8d38885 and Next.js 16.5.3 on Node 24, both built for production, four todos, Linux in Docker. medians of 8 rounds, December 2026.</p>
   </div>
 </section>
 

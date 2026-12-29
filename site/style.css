@@ -90,10 +90,12 @@ button{background:none;border:0;border-radius:0;cursor:pointer}
 .swatch.react{margin-left:14px}
 .chart h3{font-size:15.3px;font-weight:400;margin:20px 0 4px}
 .row{display:grid;grid-template-columns:48px minmax(0,1fr) 36px;gap:12px;align-items:center;color:var(--dim)}
+.wide .row{grid-template-columns:64px minmax(0,1fr) 64px}
+.wide .note{margin-top:18px;font-size:13px;line-height:21px}
 .row b{color:#fff;font-weight:400;text-align:right}
 .bar{height:16px;background:repeating-linear-gradient(135deg,#333 0 1px,transparent 1px 5px)}
-/* One scale for every bar: the longest time, 27 ms, is the whole width. */
-.bar i{display:block;height:100%;width:calc(var(--ms) / 27 * 100%);min-width:3px}
+/* One scale for every time against React: the longest, 27 ms, is the whole width. The figures against Next.js have a scale each, `--of`. */
+.bar i{display:block;height:100%;width:calc(var(--ms) / var(--of,27) * 100%);min-width:3px}
 .bar i,.swatch.vein{background:repeating-linear-gradient(135deg,var(--c) 0 3px,color-mix(in srgb,var(--c) 70%,#000) 3px 4px);filter:url(#ink)}
 .react .bar i,.swatch.react{background:repeating-linear-gradient(135deg,#8a8a8a 0 3px,#626262 3px 4px);filter:url(#ink)}
 
