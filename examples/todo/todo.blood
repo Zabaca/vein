@@ -334,6 +334,9 @@ impl vein.Program<Msg, Api.Reply> for Model {
         }
     }
 
+    /// A note that wasn't saved is still there on the way back.
+    fn moved(mut m: Model, was: Model) { m.unsaved = was.unsaved.clone() }
+
     /// A change the server didn't take. The page is already back to what the server last confirmed; what was typed
     /// goes back in its field, so nothing has to be written twice.
     fn failed(mut m: Model, msg: Msg, value: str) {

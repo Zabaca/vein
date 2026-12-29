@@ -15,6 +15,9 @@ const out = join(root, 'dev-out'),
   dbDir = dirname(resolve(database))
 rmSync(out, { recursive: true, force: true })
 mkdirSync(out)
+// The server's own folder of browser files. It stays empty, since they are answered here, and is not where the database is.
+const none = join(out, 'none')
+mkdirSync(none)
 
 const session = Date.now().toString(36)
 let build = 0,
@@ -46,7 +49,7 @@ const freePort = () => {
 
 async function start(file) {
   const n = freePort()
-  const p = Bun.spawn([...command(file), String(n), basename(database), '.'], { cwd: dbDir, stdout: 'ignore', stderr: 'pipe' })
+  const p = Bun.spawn([...command(file), String(n), basename(database), none], { cwd: dbDir, stdout: 'ignore', stderr: 'pipe' })
   servers.add(p)
   p.exited.then(() => servers.delete(p))
   let text = ''

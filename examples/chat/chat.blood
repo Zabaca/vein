@@ -57,6 +57,14 @@ pub fn base(page: Page) -> str {
     }
 }
 
+/// The address of a page, which is also what its message box goes by.
+pub fn place(page: Page) -> str {
+    match page {
+        Page.Room { thread: .Some(root), .. } => "${base(page)}/t/$root"
+        _ => base(page)
+    }
+}
+
 /// How many messages a room shows at first, and how many more each time.
 pub const SHOWN: u64 = 100
 
@@ -71,6 +79,7 @@ pub struct Entry {
 
 @derive(std.Json, Eq, Hash)
 pub struct Post {
+    /// Counts from 1 in each room.
     pub id: i64
     pub who: i64
     pub name: str
@@ -82,23 +91,43 @@ pub struct Post {
     pub fresh: bool = false
 }
 
-/// What was typed into a message box and didn't reach the server, until the box is typed in again.
-pub struct Unsent {
-    /// Messages that weren't sent, one a line.
-    lost: str = ""
-    /// What was typed after them.
-    typed: str = ""
+/// A message box as it is in this browser, which goes before the draft the server has: the same person may be typing in
+/// another window.
+struct Box {
+    /// The address of the room or thread it is for.
+    place: str
+    /// What is in it, once it was typed in here.
+    text: Option<str> = .None
+    lost: Vec<Lost> = []
 }
 
-/// What the box shows, where `draft` is the text the server has for it.
-fn boxed(u: Unsent, draft: str) -> str {
-    let rest = if !u.typed.is_empty() { u.typed } else if u.lost.ends_with(draft) { "" } else { draft }
-    if u.lost.is_empty() || rest.is_empty() { "${u.lost}$rest" } else { "${u.lost}\n$rest" }
+/// A message whose sending failed. It may have arrived all the same, and then it is `after` or later.
+struct Lost { text: str, after: i64 }
+
+fn box_at(m: Model, place: str) -> Box {
+    for b in m.boxes { if b.place == place { return b.clone() } }
+    Box { place: place.clone() }
 }
 
-fn not_sent(u: Unsent, text: str) -> Unsent {
-    let text = text.trim()
-    Unsent { lost: if u.lost.is_empty() { text } else { "${u.lost}\n$text" } }
+fn set_box(mut m: Model, move b: Box) {
+    m.boxes.retain { o => o.place != b.place }
+    m.boxes.push(move b)
+}
+
+/// What the box shows, and whether some of it is messages that weren't sent. `posts` are those of its room or thread.
+fn boxed(m: Model, place: str, draft: str, posts: Vec<Post>) -> (str, bool) {
+    let b = box_at(m, place)
+    let parts: Vec<str> = []
+    let from = 0
+    for l in b.lost {
+        let there: Option<i64> = .None
+        for p in posts { if there is .None && p.who == m.me.id && p.id >= l.after && p.id >= from && p.text == l.text { there = .Some(p.id) } }
+        if there is .Some(id) { from = id + 1 } else { parts.push(l.text.clone()) }
+    }
+    let unsent = !parts.is_empty()
+    let text = b.text ?? draft
+    if !text.is_empty() { parts.push(text) }
+    (std.text.join(parts, "\n"), unsent)
 }
 
 @derive(vein.Model)
@@ -121,6 +150,9 @@ pub struct Model {
     pub older: bool = false
     @vein.Model(server: true)
     pub shown: u64 = SHOWN
+    /// Messages from before those shown that have new replies.
+    @vein.Model(server: true)
+    pub earlier: Vec<Post> = []
     /// The open thread: the message it is about, then the replies.
     @vein.Model(server: true)
     pub thread: Vec<Post> = []
@@ -136,8 +168,7 @@ pub struct Model {
     @vein.Model(server: true)
     pub today: i64 = 0
 
-    pub unsent: Unsent = Unsent {}
-    pub unsent_reply: Unsent = Unsent {}
+    pub boxes: Vec<Box> = []
     pub name: str = ""
     pub password: str = ""
     /// The name of a channel being added.
@@ -294,16 +325,19 @@ fn sidebar(m: Model) -> html.Html {
         <h2>Direct messages</h2>
         <ul>$people</ul>
       </nav>
-      <p class="problem" role="alert">${if m.page is Page.Home || m.adding is .Some(_) { m.notice } else { "" }}</p>
+      <p class="problem" role="alert">${m.notice}</p>
     </aside>
     """
 }
 
-fn composer(key: str, label: str, draft: str, typed: Msg, sent: Msg) -> html.Html {
+fn composer(place: str, label: str, box: (str, bool), focus: bool, typed: Msg, sent: Msg) -> html.Html {
+    let (text, unsent) = box
+    let problem = if unsent { "That wasn't sent. Try again." } else { "" }
     vein"""
-    <form class="composer" ${vein.key(key)} @submit=$sent>
-      <textarea autofocus rows="1" maxlength="4000" aria-label="$label" placeholder="$label" @input=$typed @keydown.enter=$sent>\n$draft</textarea>
-      <button ${html.flag("disabled", draft.trim().is_empty())}>Send</button>
+    <p class="problem" role="alert">$problem</p>
+    <form class="composer" ${vein.key("to $place")} @submit=$sent>
+      <textarea ${html.flag("autofocus", focus)} rows="1" maxlength="4000" aria-label="$label" placeholder="$label" @input=$typed @keydown.enter=$sent>\n$text</textarea>
+      <button ${html.flag("disabled", text.trim().is_empty())}>Send</button>
     </form>
     """
 }
@@ -317,12 +351,14 @@ fn conversation(m: Model, direct: bool, mut page: vein.Page) -> html.Html {
     let empty = if !m.posts.is_empty() { html.Html.empty() } else { vein"""
         <p class="empty">Nothing here yet. Say something.</p>
         """ }
+    let earlier: Vec<html.Html> = m.earlier.map { p => vein"""
+        <a class="older fresh" href="$at/t/${"${p.id}"}">New replies to “${p.text}”</a>
+        """ }
     vein"""
     <section class="room" aria-label="$title">
-      <header><a class="back" href="/" aria-label="All channels">‹</a><h1>$title</h1></header>
+      <header><a class="back" href="/" aria-label="All channels">‹</a><h1>$title</h1></header>$earlier
       <div class="scroll" ${vein.key("scroll $at")}><div>$older$empty<ol>${page.each("posts", lines(m, m.posts, true))}</ol></div></div>
-      <p class="problem" role="alert">${if m.adding is .None { m.notice } else { "" }}</p>
-      ${composer("to $at", if direct { "Message ${m.room}" } else { "Message #${m.room}" }, boxed(m.unsent, m.draft), Msg.Draft, Msg.Send)}
+      ${composer(at, if direct { "Message ${m.room}" } else { "Message #${m.room}" }, boxed(m, at, m.draft, m.posts), place(m.page) == at, Msg.Draft, Msg.Send)}
     </section>
     """
 }
@@ -333,19 +369,20 @@ fn thread(m: Model, id: i64, mut page: vein.Page) -> html.Html {
     <section class="room thread" aria-label="Thread">
       <header><a class="back" href="$at${more(m.shown)}" aria-label="Close the thread">‹</a><h2>Thread</h2><a class="close" href="$at${more(m.shown)}" aria-label="Close the thread">×</a></header>
       <div class="scroll" ${vein.key("scroll $id")}><div><ol>${page.each("thread", lines(m, m.thread, false))}</ol></div></div>
-      ${composer("reply $id", "Reply in this thread", boxed(m.unsent_reply, m.reply_draft), Msg.ReplyDraft, Msg.Reply)}
+      ${composer(place(m.page), "Reply in this thread", boxed(m, place(m.page), m.reply_draft, m.thread), true, Msg.ReplyDraft, Msg.Reply)}
     </section>
     """
 }
 
+// The fields have no `name`: a form sent before the app is there to take it would put them in the address.
 fn door(m: Model) -> html.Html {
     vein"""
     <section class="door">
       <h1>Vein chat</h1>
       <p>Channels, direct messages and threads, written in Blood. A name nobody has yet makes a new account.</p>
       <form @submit=${Msg.Join}>
-        <label>Name<input name="name" autocomplete="username" maxlength="30" autofocus value="${m.name}" @input=${Msg.Name}></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="200" @input=${Msg.Password}></label>
+        <label>Name<input id="name" autocomplete="username" maxlength="30" autofocus value="${m.name}" @input=${Msg.Name}></label>
+        <label>Password<input id="password" type="password" autocomplete="current-password" maxlength="200" @input=${Msg.Password}></label>
         <button>Go in</button>
         <p class="problem" role="alert">${m.notice}</p>
       </form>
@@ -358,6 +395,15 @@ fn said(m: Model, value: str) -> Option<Post> {
     let text = value.trim()
     if text.is_empty() { return .None }
     .Some(Post { id: m.next_id, who: m.me.id, name: m.me.name.clone(), text })
+}
+
+/// What is left of a draft once `sent` is sent: nothing, unless it was typed in another window.
+pub fn left(draft: str, sent: str) -> str { if sent.starts_with(draft) { "" } else { draft.clone() } }
+
+fn lose(mut m: Model, place: str, text: str) {
+    let b = box_at(m, place)
+    b.lost.push(Lost { text: text.trim(), after: m.next_id })
+    set_box(mut m, move b)
 }
 
 impl vein.Program<Msg, Api.Reply> for Model {
@@ -397,25 +443,29 @@ impl vein.Program<Msg, Api.Reply> for Model {
 
     fn on(mut m: Model, move msg: Msg, mut ev: vein.Event) {
         match move msg {
-            Msg.Draft => { m.unsent = Unsent {}; m.draft = ev.value.clone() }
-            Msg.ReplyDraft => { m.unsent_reply = Unsent {}; m.reply_draft = ev.value.clone() }
+            Msg.Draft => {
+                m.draft = ev.value.clone()
+                set_box(mut m, Box { place: base(m.page), text: .Some(ev.value.clone()) })
+            }
+            Msg.ReplyDraft => {
+                m.reply_draft = ev.value.clone()
+                set_box(mut m, Box { place: place(m.page), text: .Some(ev.value.clone()) })
+            }
             Msg.Send => {
-                m.notice = ""
                 let p = said(m, ev.value) ?? return
                 m.posts.push(move p)
                 m.next_id += 1
-                m.unsent = Unsent {}
-                m.draft = ""
+                m.draft = left(m.draft, ev.value)
+                set_box(mut m, Box { place: base(m.page), text: .Some("") })
             }
             Msg.Reply => {
-                m.notice = ""
                 let p = said(m, ev.value) ?? return
                 let Page.Room { thread: .Some(root), .. } = m.page else { return }
                 for q in mut m.posts { if q.id == root { q.replies += 1 } }
                 m.thread.push(move p)
                 m.next_id += 1
-                m.unsent_reply = Unsent {}
-                m.reply_draft = ""
+                m.reply_draft = left(m.reply_draft, ev.value)
+                set_box(mut m, Box { place: place(m.page), text: .Some("") })
             }
             Msg.Name => m.name = ev.value.clone()
             Msg.Password => m.password = ev.value.clone()
@@ -448,13 +498,15 @@ impl vein.Program<Msg, Api.Reply> for Model {
         }
     }
 
-    /// The page is back to what the server last confirmed; what was typed goes back in its box.
+    /// What didn't reach the server is still in its box on the way back, unless someone else signed in meanwhile.
+    fn moved(mut m: Model, was: Model) { if m.me.id == was.me.id { m.boxes = was.boxes.clone() } }
+
+    /// The page is back to what the server last confirmed; what wasn't sent goes back in its box.
     fn failed(mut m: Model, msg: Msg, value: str) {
         match msg {
-            Msg.Send => { m.notice = "That message wasn't sent. Try again."; m.unsent = not_sent(m.unsent, value) }
-            Msg.Reply => { m.notice = "That reply wasn't sent. Try again."; m.unsent_reply = not_sent(m.unsent_reply, value) }
-            Msg.Draft => m.unsent = Unsent { lost: m.unsent.lost.clone(), typed: value.clone() }
-            Msg.ReplyDraft => m.unsent_reply = Unsent { lost: m.unsent_reply.lost.clone(), typed: value.clone() }
+            Msg.Send => lose(mut m, base(m.page), value)
+            Msg.Reply => lose(mut m, place(m.page), value)
+            // What was typed is still in the box.
             _ => ()
         }
     }

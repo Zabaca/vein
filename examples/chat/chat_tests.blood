@@ -38,30 +38,42 @@ fn typed(mut m: Model, msg: Msg, value: str) {
     vein.Program.on(mut m, msg.clone(), mut ev)
 }
 
-test "nothing typed is lost when it can't be sent" {
-    // The draft had been saved, or not; more was typed after it, or not.
-    let m = Model { draft: "one" }
-    vein.Program.failed(mut m, Msg.Send, " one ")
-    assert boxed(m.unsent, m.draft) == "one"
-    m.draft = ""
-    assert boxed(m.unsent, m.draft) == "one"
-    vein.Program.failed(mut m, Msg.Send, "two")
-    m.draft = "two"
-    assert boxed(m.unsent, m.draft) == "one\ntwo"
-    m.draft = "three"
-    assert boxed(m.unsent, m.draft) == "one\ntwo\nthree"
-    m.draft = ""
-    vein.Program.failed(mut m, Msg.Draft, "four")
-    assert boxed(m.unsent, m.draft) == "one\ntwo\nfour"
-    typed(mut m, Msg.Draft, "one\ntwo\nfour!")
-    assert boxed(m.unsent, m.draft) == "one\ntwo\nfour!"
+/// What the box of the channel shows; with a mark when some of it wasn't sent.
+fn shown(m: Model) -> str {
+    let (text, unsent) = boxed(m, "/c/1", m.draft, m.posts)
+    if unsent { "! $text" } else { text }
+}
 
-    let m = Model {}
-    vein.Program.failed(mut m, Msg.Draft, "a")
-    vein.Program.failed(mut m, Msg.Send, "a")
-    assert boxed(m.unsent, m.draft) == "a"
-    typed(mut m, Msg.Send, "a")
-    assert boxed(m.unsent, m.draft) == "" && m.posts.len() == 1
+test "nothing typed is lost when it can't be sent, or when another window types too" {
+    let m = Model { page: Page.Room { direct: false, id: 1, thread: .None }, me: Entry { id: 1, name: "p1" }, draft: "from before" }
+    assert shown(m) == "from before"
+    typed(mut m, Msg.Draft, "one")
+    m.draft = "typed elsewhere"
+    assert shown(m) == "one"
+    typed(mut m, Msg.Send, "one")
+    assert shown(m) == "" && m.draft == "typed elsewhere"
+
+    // It failed, and the page is back to what the server has.
+    m.posts = []
+    m.next_id = 1
+    vein.Program.failed(mut m, Msg.Send, " one ")
+    assert shown(m) == "! one"
+    vein.Program.failed(mut m, Msg.Send, "two")
+    assert shown(m) == "! one\ntwo"
+
+    // Another page and back, and another person.
+    let next = Model { page: m.page.clone(), me: m.me.clone() }
+    vein.Program.moved(mut next, m)
+    assert shown(next) == "! one\ntwo"
+    let other = Model { page: m.page.clone(), me: Entry { id: 2, name: "p2" } }
+    vein.Program.moved(mut other, m)
+    assert shown(other) == ""
+
+    // The first had arrived after all.
+    next.posts = [Post { id: 1, who: 1, name: "p1", text: "one", at: 5 }]
+    assert shown(next) == "! two"
+    typed(mut next, Msg.Draft, "two!")
+    assert shown(next) == "two!"
 }
 
 fn p(id: i64, who: i64, at: i64) -> Post { Post { id, who, name: "p$who", text: "t", at } }

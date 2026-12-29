@@ -32,7 +32,8 @@ pub struct Visit {
 /// before it and watches after it.
 pub fn Visit.watch(mut v: Visit, name: str) { v.watching.push(name.clone()) }
 
-/// Says that something changed besides what the page itself shows, or in a route, which has no page.
+/// Says that something changed besides what the page itself shows, or in a route, which has no page. While loading a
+/// page: that being looked at changed something, such as what counts as read.
 pub fn Visit.changed(mut v: Visit, name: str = "") { v.changes.push(name.clone()) }
 
 /// Says that a server function only read, so that no open page needs to look again.

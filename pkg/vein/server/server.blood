@@ -208,6 +208,7 @@ fn data(req: http.Request, origin: str) -> http.Response needs { Backend, Lines 
     let at = req.header("x-vein-path") ?? "/"
     let visit = visit_of(req, origin, at)
     let .Some(d) = state(req, at, mut visit, .None, true) else { return http.Response.status(500) }
+    if !visit.changes.is_empty() { Lines.tell(visit.changes, by(req)) }
     // A page that has all of this already says so.
     if d.kept is .Some(kept) {
         let at = vein.mark(kept)
@@ -227,7 +228,9 @@ fn live(req: http.Request, origin: str, conn: http.ConnId) -> http.Outcome needs
     // The app has the last word on who may see a page, so only one it lets through is told of changes.
     if found is .Some(d) {
         now = vein.mark(d.kept)
-        Lines.open(conn, line.param("by") ?? "", line.param("page") ?? "/", names(visit))
+        let by = line.param("by") ?? ""
+        Lines.open(conn, by, line.param("page") ?? "/", names(visit))
+        if !visit.changes.is_empty() { Lines.tell(visit.changes, by) }
     }
     // It changed before the line was open.
     if (line.param("at") ?? "") != now { let _ = http.SseHub.push_to(conn, http.SseFrame.data("")) }
@@ -303,12 +306,14 @@ fn page(req: http.Request, origin: str) -> http.Response needs { Backend, Lines 
     let method = if req.method() is .Head { "GET" } else { req.method().name() }
     let done = Backend.route(mut visit, "$method $path", req) catch { _ => return http.Response.status(500) }
     if !visit.changes.is_empty() { Lines.tell(visit.changes, "") }
+    visit.changes = []
     if done is .Some(r) { return send(r, visit) }
     if visit.to is .Some(to) { return send(http.Response.status(302).with_header("location", to), visit) }
     if !(req.method() is .Get || req.method() is .Head) { return http.unmatched_response(req) ?? http.Response.status(404) }
     let found = Backend.page(mut visit) catch { _ => return problem(500, visit) }
     if visit.to is .Some(to) { return send(http.Response.status(302).with_header("location", to), visit) }
     let .Some(d) = found else { return problem(404, visit) }
+    if !visit.changes.is_empty() { Lines.tell(visit.changes, "") }
     send(http.Response.html(200, Backend.document(visit, d)), visit)
 }
 

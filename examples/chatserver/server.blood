@@ -17,19 +17,19 @@ const MIGRATIONS: [sql.Migration; 1] = [
     sql.Migration { version: 1, name: "chat", up: """
         CREATE TABLE people(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL);
         CREATE TABLE sessions(key TEXT PRIMARY KEY, person INTEGER NOT NULL, until INTEGER NOT NULL);
-        CREATE TABLE rooms(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL COLLATE NOCASE, a INTEGER NOT NULL DEFAULT 0, b INTEGER NOT NULL DEFAULT 0, UNIQUE(name, a, b));
-        CREATE TABLE posts(id INTEGER PRIMARY KEY AUTOINCREMENT, room INTEGER NOT NULL, root INTEGER NOT NULL DEFAULT 0, who INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
-        CREATE INDEX posts_by_room ON posts(room, root, id);
-        CREATE INDEX posts_by_root ON posts(root, id);
+        CREATE TABLE channels(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+        CREATE TABLE posts(room INTEGER NOT NULL, num INTEGER NOT NULL, root INTEGER NOT NULL DEFAULT 0, who INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(room, num));
+        CREATE INDEX posts_by_root ON posts(room, root, num);
         CREATE TABLE seen(person INTEGER NOT NULL, room INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY(person, room));
-        CREATE TABLE follows(person INTEGER NOT NULL, root INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY(person, root));
+        CREATE TABLE follows(person INTEGER NOT NULL, room INTEGER NOT NULL, root INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY(person, room, root));
         CREATE TABLE drafts(person INTEGER NOT NULL, place TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(person, place));
-        INSERT INTO rooms(name) VALUES('general'), ('random');
+        INSERT INTO channels(name) VALUES('general'), ('random');
         """ },
 ]
-// `rooms`: a channel has a name; direct messages have the two people instead, the lower id in `a`.
-// `posts.root`: the message a reply is about, or 0. `seen` and `follows`: the last message that was on a person's screen,
-// in a room and in a thread they are part of.
+// `room` is a channel's id, or for direct messages a number below zero made from the two people: see [[between]].
+// `num` counts the messages of one room, so that nobody learns from it how much is said in others. `root` is the message
+// that a reply is about, or 0. `seen` and `follows`: the last message that was on a person's screen, in a room and in a
+// thread they are part of. `drafts`: what a person typed last in a room or thread, one for all their windows.
 
 fn first(rows: Vec<Number>) -> i64 { if rows.is_empty() { 0 } else { rows[0].n } }
 
@@ -71,17 +71,21 @@ fn who(visit: vein.Visit) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Err
     first(sql"SELECT person AS n FROM sessions WHERE key = ${key_of(secret)} AND until > ${seconds()}".query_as<Number>()?)
 }
 
-/// Control characters, spaces without width, and the ones that turn text around: with those, one name could pass for another.
+/// Control characters, those that show nothing, and those that turn text around: with them, one name could pass for another.
 fn hidden(c: u64) -> bool {
-    c < 32 || (c >= 127 && c < 160) || c == 173 || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF
+    c < 32 || (c >= 127 && c < 160) || c == 173 || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF || c == 0x034F || c == 0x061C
+        || c == 0x115F || c == 0x1160 || c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F) || c == 0x2800
+        || c == 0x3164 || c == 0xFFA0 || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xFFF0 && c <= 0xFFFB) || c >= 0xE0000
 }
 
-/// A name as it is kept: without space around it, and with nothing invisible in it.
+/// A name as it is kept: with single spaces between its words, and nothing invisible in it.
 fn clean(name: str) -> Option<str> {
-    let name = name.trim()
+    let words: Vec<str> = []
     let count = 0u64
+    for w in std.text.split(name, " ") { if !w.is_empty() { words.push(w.clone()) } }
+    let name = std.text.join(words, " ")
     for c in name.chars() {
-        if hidden(c.to_u64()) { return .None }
+        if hidden(c.to_u64()) || (c.to_u64() != 32 && std.text.is_whitespace(c)) { return .None }
         count += 1
     }
     if count == 0 || count > 30 { .None } else { .Some(name) }
@@ -89,23 +93,19 @@ fn clean(name: str) -> Option<str> {
 
 // Where they are.
 
-/// The room of a page: its id, or 0 for direct messages nobody has sent yet, and its name. None when there is no such room.
+/// The room of a page and its name. None when there is no such room.
 fn room_of(me: i64, direct: bool, id: i64) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
-    if !direct {
-        let rows = sql"SELECT id, name, 0 AS unread FROM rooms WHERE id = $id AND a = 0".query_as<EntryRow>()?
-        return if rows.is_empty() { .None } else { .Some((id, rows[0].name.clone())) }
-    }
-    let rows = sql"SELECT id, name, 0 AS unread FROM people WHERE id = $id".query_as<EntryRow>()?
-    if rows.is_empty() { return .None }
-    let (a, b) = pair(me, id)
-    .Some((first(sql"SELECT id AS n FROM rooms WHERE a = $a AND b = $b".query_as<Number>()?), rows[0].name.clone()))
+    let rows = if direct { sql"SELECT id, name, 0 AS unread FROM people WHERE id = $id".query_as<EntryRow>()? }
+        else { sql"SELECT id, name, 0 AS unread FROM channels WHERE id = $id".query_as<EntryRow>()? }
+    if rows.is_empty() { .None } else { .Some((if direct { between(me, id) } else { id }, rows[0].name.clone())) }
 }
 
-fn pair(x: i64, y: i64) -> (i64, i64) { if x < y { (x, y) } else { (y, x) } }
+/// The room of two people's direct messages, or of one's notes to oneself. The query for the sidebar has the same sum.
+fn between(x: i64, y: i64) -> i64 { if x < y { -(x * 4_294_967_296 + y) } else { -(y * 4_294_967_296 + x) } }
 
 /// Whether `root` is a message in `room` that can have a thread.
 fn is_root(room: i64, root: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    first(sql"SELECT count(*) AS n FROM posts WHERE id = $root AND room = $room AND root = 0".query_as<Number>()?) == 1
+    first(sql"SELECT count(*) AS n FROM posts WHERE room = $room AND num = $root AND root = 0".query_as<Number>()?) == 1
 }
 
 fn draft(me: i64, place: str) -> str needs { sql.Db } fails { sql.Error } {
@@ -117,16 +117,24 @@ fn post(r: PostRow) -> chat.Post { chat.Post { id: r.id, who: r.who, name: r.nam
 
 fn entries(rows: Vec<EntryRow>) -> Vec<chat.Entry> { rows.map { r => chat.Entry { id: r.id, name: r.name.clone(), unread: r.unread } } }
 
-/// Notes that what a page is about to show has been seen.
-fn mark_seen(me: i64, room: i64, thread: Option<i64>) needs { sql.Db } fails { sql.Error } {
-    if room == 0 { return }
-    let last = first(sql"SELECT coalesce(max(id), 0) AS n FROM posts WHERE room = $room AND root = 0".query_as<Number>()?)
-    if last > first(sql"SELECT upto AS n FROM seen WHERE person = $me AND room = $room".query_as<Number>()?) {
-        let _ = sql"INSERT INTO seen(person, room, upto) VALUES($me, $room, $last) ON CONFLICT(person, room) DO UPDATE SET upto = excluded.upto".exec()?
+/// Notes that what a page is about to show has been seen, and answers whether any of it was new. On a `narrow` screen an
+/// open thread covers its room.
+fn look(me: i64, page: chat.Page, narrow: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Room { direct, id, thread } = page else { return false }
+    let (room, _) = room_of(me, direct, id)? ?? return false
+    let news = false
+    if !(narrow && thread is .Some(_)) {
+        let last = first(sql"SELECT coalesce(max(num), 0) AS n FROM posts WHERE room = $room AND root = 0".query_as<Number>()?)
+        if last > first(sql"SELECT upto AS n FROM seen WHERE person = $me AND room = $room".query_as<Number>()?) {
+            let _ = sql"INSERT INTO seen(person, room, upto) VALUES($me, $room, $last) ON CONFLICT(person, room) DO UPDATE SET upto = excluded.upto".exec()?
+            news = true
+        }
     }
     if thread is .Some(root) {
-        let _ = sql"UPDATE follows SET upto = (SELECT max(id) FROM posts WHERE root = $root) WHERE person = $me AND root = $root AND upto < (SELECT max(id) FROM posts WHERE root = $root)".exec()?
+        let last = first(sql"SELECT coalesce(max(num), 0) AS n FROM posts WHERE room = $room AND root = $root".query_as<Number>()?)
+        if sql"UPDATE follows SET upto = $last WHERE person = $me AND room = $room AND root = $root AND upto < $last".exec()? > 0 { news = true }
     }
+    news
 }
 
 /// What one page shows, for the person `me`.
@@ -134,48 +142,56 @@ fn load(me: i64, page: chat.Page, shown: u64) -> Option<chat.Model> needs { sql.
     let m = chat.Model { page: page.clone(), shown }
     if page is .Room { direct, id, thread } {
         let (room, name) = room_of(me, direct, id)? ?? return .None
-        mark_seen(me, room, thread)?
         m.room = name
         let most = shown.to_i64() + 1
         let rows = sql"""
-            SELECT p.id AS id, p.who AS who, n.name AS name, p.text AS text, p.at AS at,
-                (SELECT count(*) FROM posts c WHERE c.root = p.id) AS replies,
-                EXISTS(SELECT 1 FROM follows f JOIN posts c ON c.root = f.root AND c.id > f.upto AND c.who <> $me WHERE f.person = $me AND f.root = p.id) AS fresh
-            FROM posts p JOIN people n ON n.id = p.who WHERE p.room = $room AND p.root = 0 ORDER BY p.id DESC LIMIT $most
+            SELECT p.num AS id, p.who AS who, n.name AS name, p.text AS text, p.at AS at,
+                (SELECT count(*) FROM posts c WHERE c.room = $room AND c.root = p.num) AS replies,
+                EXISTS(SELECT 1 FROM follows f JOIN posts c ON c.room = f.room AND c.root = f.root AND c.num > f.upto AND c.who <> $me WHERE f.person = $me AND f.room = $room AND f.root = p.num) AS fresh
+            FROM posts p JOIN people n ON n.id = p.who WHERE p.room = $room AND p.root = 0 ORDER BY p.num DESC LIMIT $most
             """.query_as<PostRow>()?
         m.older = rows.len() > shown
         let count = if m.older { shown } else { rows.len() }
         for i in 0..count { m.posts.push(post(rows[count - 1 - i])) }
-        let at = chat.base(page)
-        m.draft = draft(me, at)?
+        if m.older {
+            let rows = sql"""
+                SELECT DISTINCT p.num AS id, p.who AS who, n.name AS name, p.text AS text, p.at AS at, 0 AS replies, 1 AS fresh
+                FROM follows f JOIN posts p ON p.room = f.room AND p.num = f.root JOIN people n ON n.id = p.who
+                    JOIN posts c ON c.room = f.room AND c.root = f.root AND c.num > f.upto AND c.who <> $me
+                WHERE f.person = $me AND f.room = $room AND f.root < ${m.posts[0].id} ORDER BY p.num DESC LIMIT 5
+                """.query_as<PostRow>()?
+            m.earlier = rows.map { r => post(r) }
+        }
+        m.draft = draft(me, chat.base(page))?
         if thread is .Some(root) {
             if !is_root(room, root)? { return .None }
             let rows = sql"""
-                SELECT p.id AS id, p.who AS who, n.name AS name, p.text AS text, p.at AS at, 0 AS replies, 0 AS fresh
-                FROM posts p JOIN people n ON n.id = p.who WHERE p.id = $root OR p.root = $root ORDER BY p.id
+                SELECT p.num AS id, p.who AS who, n.name AS name, p.text AS text, p.at AS at, 0 AS replies, 0 AS fresh
+                FROM posts p JOIN people n ON n.id = p.who WHERE p.room = $room AND (p.num = $root OR p.root = $root) ORDER BY p.num
                 """.query_as<PostRow>()?
             m.thread = rows.map { r => post(r) }
-            m.reply_draft = draft(me, "$at/t/$root")?
+            m.reply_draft = draft(me, chat.place(page))?
         }
+        m.next_id = first(sql"SELECT coalesce(max(num), 0) + 1 AS n FROM posts WHERE room = $room".query_as<Number>()?)
     }
     // `seen` is joined because the database can't look it up from inside the count.
     let rows = sql"""
         SELECT r.id AS id, r.name AS name,
-            (SELECT count(*) FROM posts p WHERE p.room = r.id AND p.root = 0 AND p.who <> $me AND p.id > coalesce(s.upto, 0))
-            + (SELECT count(*) FROM follows f JOIN posts t ON t.id = f.root AND t.room = r.id JOIN posts p ON p.root = f.root AND p.id > f.upto AND p.who <> $me WHERE f.person = $me) AS unread
-        FROM rooms r LEFT JOIN seen s ON s.room = r.id AND s.person = $me WHERE r.a = 0 ORDER BY r.name
+            (SELECT count(*) FROM posts p WHERE p.room = r.id AND p.root = 0 AND p.who <> $me AND p.num > coalesce(s.upto, 0))
+            + (SELECT count(*) FROM follows f JOIN posts p ON p.room = f.room AND p.root = f.root AND p.num > f.upto AND p.who <> $me WHERE f.person = $me AND f.room = r.id) AS unread
+        FROM channels r LEFT JOIN seen s ON s.room = r.id AND s.person = $me ORDER BY r.name
         """.query_as<EntryRow>()?
     m.channels = entries(rows)
     let rows = sql"""
-        SELECT n.id AS id, n.name AS name,
-            (SELECT count(*) FROM posts p WHERE p.room = r.id AND p.root = 0 AND p.who <> $me AND p.id > coalesce(s.upto, 0))
-            + (SELECT count(*) FROM follows f JOIN posts t ON t.id = f.root AND t.room = r.id JOIN posts p ON p.root = f.root AND p.id > f.upto AND p.who <> $me WHERE f.person = $me) AS unread
-        FROM people n LEFT JOIN rooms r ON r.a = min(n.id, $me) AND r.b = max(n.id, $me) LEFT JOIN seen s ON s.room = r.id AND s.person = $me ORDER BY n.id = $me, n.name
+        SELECT r.id AS id, r.name AS name,
+            (SELECT count(*) FROM posts p WHERE p.room = r.room AND p.root = 0 AND p.who <> $me AND p.num > coalesce(s.upto, 0))
+            + (SELECT count(*) FROM follows f JOIN posts p ON p.room = f.room AND p.root = f.root AND p.num > f.upto AND p.who <> $me WHERE f.person = $me AND f.room = r.room) AS unread
+        FROM (SELECT id, name, -(min(id, $me) * 4294967296 + max(id, $me)) AS room FROM people) r
+            LEFT JOIN seen s ON s.room = r.room AND s.person = $me ORDER BY r.id = $me, r.name
         """.query_as<EntryRow>()?
     m.people = entries(rows)
     for e in m.people { if e.id == me { m.me = e.clone() } }
     m.me.unread = 0
-    m.next_id = first(sql"SELECT coalesce(max(id), 0) + 1 AS n FROM posts".query_as<Number>()?)
     .Some(move m)
 }
 
@@ -185,11 +201,10 @@ fn load(me: i64, page: chat.Page, shown: u64) -> Option<chat.Model> needs { sql.
 fn change(me: i64, page: chat.Page, msg: chat.Msg, value: str) -> Option<Vec<str>> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let .Room { direct, id, thread } = page else { return .None }
     let (room, _) = room_of(me, direct, id)? ?? return .None
-    let base = chat.base(page)
     let in_thread = msg is .Reply || msg is .ReplyDraft
     let root = if in_thread { thread ?? return .None } else { 0 }
     if in_thread && !is_root(room, root)? { return .None }
-    let place = if in_thread { "$base/t/$root" } else { base.clone() }
+    let place = if in_thread { chat.place(page) } else { chat.base(page) }
     if msg is .Draft || msg is .ReplyDraft {
         if value.len() > LONGEST { return .None }
         let _ = if value.is_empty() { sql"DELETE FROM drafts WHERE person = $me AND place = $place".exec()? }
@@ -200,23 +215,19 @@ fn change(me: i64, page: chat.Page, msg: chat.Msg, value: str) -> Option<Vec<str
     let text = value.trim()
     if text.len() > LONGEST { return .None }
     if text.is_empty() { return .Some([]) }
-    let (a, b) = pair(me, id)
-    let room = if room != 0 { room } else {
-        let _ = sql"INSERT INTO rooms(name, a, b) VALUES('', $a, $b)".exec()?
-        first(sql"SELECT id AS n FROM rooms WHERE a = $a AND b = $b".query_as<Number>()?)
-    }
-    let _ = sql"INSERT INTO posts(room, root, who, text, at) VALUES($room, $root, $me, $text, ${seconds()})".exec()?
-    let _ = sql"DELETE FROM drafts WHERE person = $me AND place = $place".exec()?
+    let num = first(sql"SELECT coalesce(max(num), 0) + 1 AS n FROM posts WHERE room = $room".query_as<Number>()?)
+    let _ = sql"INSERT INTO posts(room, num, root, who, text, at) VALUES($room, $num, $root, $me, $text, ${seconds()})".exec()?
+    if chat.left(draft(me, place)?, value).is_empty() { let _ = sql"DELETE FROM drafts WHERE person = $me AND place = $place".exec()? }
     if in_thread {
         // Who wrote the first message, who replies, and both people in direct messages are told of replies.
-        let _ = sql"INSERT INTO follows(person, root, upto) SELECT who, id, id FROM posts WHERE id = $root ON CONFLICT DO NOTHING".exec()?
-        if direct { let _ = sql"INSERT INTO follows(person, root, upto) VALUES($id, $root, $root) ON CONFLICT DO NOTHING".exec()? }
-        let _ = sql"INSERT INTO follows(person, root, upto) SELECT $me, $root, max(id) FROM posts WHERE root = $root ON CONFLICT(person, root) DO UPDATE SET upto = excluded.upto".exec()?
+        let _ = sql"INSERT INTO follows(person, room, root, upto) SELECT who, room, num, num FROM posts WHERE room = $room AND num = $root ON CONFLICT DO NOTHING".exec()?
+        if direct { let _ = sql"INSERT INTO follows(person, room, root, upto) VALUES($id, $room, $root, $root) ON CONFLICT DO NOTHING".exec()? }
+        let _ = sql"INSERT INTO follows(person, room, root, upto) VALUES($me, $room, $root, $num) ON CONFLICT(person, room, root) DO UPDATE SET upto = excluded.upto".exec()?
     }
-    if direct { return .Some(["person $a", "person $b"]) }
+    if direct { return .Some(["person $me", "person $id"]) }
     if !in_thread { return .Some(["all"]) }
     let told: Vec<str> = ["channel $room"]
-    for f in sql"SELECT person AS n FROM follows WHERE root = $root".query_as<Number>()? { told.push("person ${f.n}") }
+    for f in sql"SELECT person AS n FROM follows WHERE room = $room AND root = $root".query_as<Number>()? { told.push("person ${f.n}") }
     .Some(move told)
 }
 
@@ -265,10 +276,10 @@ pub layer Live(): chat.Api needs { sql.Db, std.sys.Clock, std.sys.Random } {
         if me == 0 { fail vein.Failed {} }
         let name = clean(name) ?? fail chat.BadName {}
         let name = name.lower().replace(" ", "-")
-        let taken = sql"SELECT id AS n FROM rooms WHERE a = 0 AND name = $name".query_as<Number>() catch { _ => fail vein.Failed {} }
+        let taken = sql"SELECT id AS n FROM channels WHERE name = $name".query_as<Number>() catch { _ => fail vein.Failed {} }
         if !taken.is_empty() { fail chat.NameTaken {} }
-        let _ = sql"INSERT INTO rooms(name) VALUES($name)".exec() catch { _ => fail vein.Failed {} }
-        let made = sql"SELECT id AS n FROM rooms WHERE a = 0 AND name = $name".query_as<Number>() catch { _ => fail vein.Failed {} }
+        let _ = sql"INSERT INTO channels(name) VALUES($name)".exec() catch { _ => fail vein.Failed {} }
+        let made = sql"SELECT id AS n FROM channels WHERE name = $name".query_as<Number>() catch { _ => fail vein.Failed {} }
         visit.changed("all")
         visit.redirect("/c/${first(made)}")
     }
@@ -278,7 +289,7 @@ pub layer Live(): chat.Api needs { sql.Db, std.sys.Clock, std.sys.Random } {
 fn enroll(name: str, salt: str, hash: str) -> i64 needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO people(name, salt, hash) VALUES($name, $salt, $hash)".exec()?
     let id = first(sql"SELECT id AS n FROM people WHERE name = $name".query_as<Number>()?)
-    let _ = sql"INSERT INTO seen(person, room, upto) SELECT $id, room, max(id) FROM posts WHERE room IN (SELECT id FROM rooms WHERE a = 0) AND root = 0 GROUP BY room".exec()?
+    let _ = sql"INSERT INTO seen(person, room, upto) SELECT $id, room, max(num) FROM posts WHERE room > 0 AND root = 0 GROUP BY room".exec()?
     id
 }
 
@@ -290,6 +301,10 @@ pub layer Chat(): vein.server.Backend needs { sql.Db, chat.Api, std.sys.Clock } 
         if me == 0 { return .Some(vein.server.drawn<chat.Model, chat.Msg, chat.Api.Reply>(visit, chat.Model {})) }
         let shown = std.num.parse_u64(visit.param("show") ?? "") ?? chat.SHOWN
         let shown = if shown < chat.SHOWN { chat.SHOWN } else if shown > 5000 { 5000 } else { shown }
+        // On a phone; the page's script says so in this cookie.
+        let news = look(me, page, visit.cookie("narrow") == .Some("1")) catch { _ => fail vein.Failed {} }
+        // For this person's other windows.
+        if news { visit.changed("person $me") }
         let found = load(me, page, shown) catch { _ => fail vein.Failed {} }
         let .Some(m) = found else { return .None }
         // The browser's clock; its own script puts it in this cookie.

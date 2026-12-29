@@ -429,7 +429,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       let key = null
       // Enter that confirms an input method's word isn't a keypress for the app.
       if (type === 'keydown') {
-        if (ev.isComposing) return
+        if (ev.isComposing || ev.keyCode === 229) return // Safari says it only by the 229
         if (!ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) names.unshift((key = `data-v-keydown.${ev.key.toLowerCase()}`))
       }
       for (let el = ev.target; el && el !== root; el = el.parentElement) {

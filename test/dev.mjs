@@ -50,6 +50,8 @@ try {
   const t0 = performance.now()
   await p.waitForFunction('window.ready')
   ok('opened while building, shows the app when built (' + secs(t0) + ')', (await p.locator('li').count()) === 4)
+  const got = await Promise.all(['dev.db', 'dev.db-wal', 'workspace.blood'].map(f => fetch(u + '_vein/files/' + f).then(r => r.status)))
+  ok('the database is not among the files it serves', got.join() === '404,404,404', got)
   const box = p.locator('#vein-dev-error'),
     h = p.locator('h1'),
     field = p.locator('form.add input')

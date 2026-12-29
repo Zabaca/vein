@@ -19,6 +19,9 @@ pub trait Program<M, R> {
     /// The server didn't take this message. The model is back to what the server last sent. Keep what was typed in a
     /// field of the page's own: the server's fields are filled in again as soon as it answers.
     fn failed(mut m: Self, msg: M, value: str)
+    /// Another page of the app has opened in place of `was`. The page's own fields start afresh, so take from `was` what
+    /// should outlive it, such as text that hasn't reached the server.
+    fn moved(mut m: Self, was: Self) {}
 }
 
 /// All of the page, as the server draws it.
@@ -151,6 +154,7 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             let kept = read<Vec<str>>(a) ?? return MISFIT
             let next = Program.start<S>()
             Model.restore(mut next, kept) catch { _ => return MISFIT }
+            Program.moved(mut next, app.model)
             app.model = move next
             app.sure = kept.clone()
             app.taken.clear()

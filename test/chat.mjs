@@ -35,8 +35,8 @@ const open = async (path = '', more = {}) => {
   return p
 }
 const enter = async (p, name, password = 'correct horse') => {
-  await p.fill('[name=name]', name)
-  await p.fill('[name=password]', password)
+  await p.fill('#name', name)
+  await p.fill('#password', password)
   await p.click('.door button')
 }
 const person = async (name, path, more) => {
@@ -63,6 +63,19 @@ const go = async (p, name) => {
   await p.locator('h1', { hasText: name }).waitFor()
 }
 const badge = (p, name) => p.locator('aside li a', { hasText: name }).locator('.badge')
+
+// Enter before the app is there to take it
+{
+  const p = await (await b.newContext()).newPage()
+  await p.route('**/chat.wasm', () => {})
+  await p.goto(u + 'c/1', { waitUntil: 'domcontentloaded' })
+  await p.fill('#name', 'Eve')
+  await p.fill('#password', 'my secret password')
+  await p.press('#password', 'Enter')
+  await p.waitForTimeout(300)
+  ok('a password never gets into the address', !p.url().includes('secret'), p.url())
+  await p.close()
+}
 
 // getting in
 const ann = await person('Ann', 'c/2')
@@ -258,6 +271,96 @@ await hears(bob.context().pages()[0], 'just between us')
 await go(bob, 'general')
 await hears(bob, 'into the void')
 ok('and goes out at the next try', (await texts(bob)).filter(t => t === 'into the void').length === 1)
+await ann.waitForFunction(() => !document.querySelector('.sending'))
+
+// not sent, and then to another channel and back
+await ann.route('**/_vein/act', r => r.abort())
+await say(ann, 'not yet out')
+await ann.locator('.problem', { hasText: "wasn't sent" }).waitFor()
+await ann.unroute('**/_vein/act')
+await go(ann, 'random')
+ok('it stays out of the box of another channel', (await box(ann).inputValue()) === '')
+await go(ann, 'general')
+ok(
+  'and is still there on the way back',
+  (await box(ann).inputValue()) === 'not yet out' && (await ann.locator(ROOM + '.problem').innerText()).includes("wasn't sent"),
+)
+await box(ann).fill('')
+
+// sent, but the answer is lost
+await ann.route('**/_vein/act', async r => {
+  if (!r.request().postData().includes('Send')) return r.continue()
+  await r.fetch()
+  await r.fulfill({ status: 502, body: '' })
+})
+await say(ann, 'sent without a word back')
+await hears(bob, 'sent without a word back')
+await ann.waitForFunction(() => !document.querySelector('.sending'))
+await ann.waitForTimeout(300)
+ok(
+  'a message that did arrive does not go back in the box',
+  (await box(ann).inputValue()) === '' &&
+    !(await ann.locator(ROOM + '.problem').innerText()) &&
+    (await texts(ann)).filter(t => t === 'sent without a word back').length === 1,
+  await box(ann).inputValue(),
+)
+await ann.unroute('**/_vein/act')
+
+// two windows of one person
+const ann2 = await ann.context().newPage()
+ann2.setDefaultTimeout(6000)
+ann2.on('pageerror', e => errs.push(e.message))
+await ann2.goto(u + 'c/1')
+await ann2.waitForFunction('window.ready')
+await box(ann2).fill('half typed in the second')
+await ann2.waitForTimeout(150)
+await box(ann).fill('typed in the first')
+await say(bob, 'interrupting')
+await hears(ann, 'interrupting')
+await hears(ann2, 'interrupting')
+ok(
+  'two windows each keep what is typed in them',
+  (await box(ann2).inputValue()) === 'half typed in the second' && (await box(ann).inputValue()) === 'typed in the first',
+)
+await box(ann2).fill('half typed in the second!')
+await ann2.waitForTimeout(150)
+await say(ann, 'hi')
+await hears(ann2, 'hi')
+ok('and sending from one leaves the other', (await box(ann2).inputValue()) === 'half typed in the second!')
+// The server keeps one draft for a person in a room: the one typed last, in whichever window.
+await box(ann2).fill('typed last')
+await ann2.waitForFunction(() => !document.querySelector('.sending'))
+await ann2.waitForTimeout(150)
+await say(bob, 'once more')
+await hears(ann2, 'once more')
+await ann2.reload()
+await ann2.waitForFunction('window.ready')
+ok('what was typed last is there after a reload', (await box(ann2).inputValue()) === 'typed last', await box(ann2).inputValue())
+await box(ann2).fill('')
+await go(ann2, 'random')
+await go(ann, 'big-plans')
+await say(bob, 'for either window')
+await badge(ann, 'general').waitFor()
+await badge(ann2, 'general').waitFor()
+await go(ann, 'general')
+await badge(ann2, 'general').waitFor({ state: 'detached' })
+ok('what is read in one window is read in the other', true)
+await ann2.close()
+
+// a reply to something long gone from the screen
+await go(ann, 'random')
+await cy.goto(u + plans.slice(1) + '/t/3')
+await cy.waitForFunction('window.ready')
+await cy.request.post(u + '_vein/act', { data: { path: plans + '/t/3', msg: '"Reply"', value: 'mine' } })
+await cy.goto(u + 'c/2')
+await cy.waitForFunction('window.ready')
+await bob.request.post(u + '_vein/act', { data: { path: plans + '/t/3', msg: '"Reply"', value: 'a late answer' } })
+await badge(cy, 'big-plans').waitFor()
+await go(cy, 'big-plans')
+await cy.locator('.older.fresh', { hasText: 'line 3' }).click()
+await hears(cy, 'a late answer', THREAD)
+await badge(cy, 'big-plans').waitFor({ state: 'detached' })
+ok('a late reply to an old message can be found', (await cy.locator('.older.fresh').count()) === 0)
 
 // a phone
 const phone = await person('Dee', 'c/1', { viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true })
@@ -268,6 +371,13 @@ ok('and the list on a page of its own', !(await box(phone).isVisible()) && phone
 await phone.locator('aside li a', { hasText: 'general' }).click()
 await box(phone).waitFor()
 ok('where the keyboard stays away until it is wanted', (await phone.evaluate(() => document.activeElement.nodeName)) !== 'TEXTAREA')
+await phone.goto(u + 'c/1/t/3')
+await phone.waitForFunction('window.ready')
+await say(bob, 'behind the thread')
+await phone.waitForFunction(() => document.title.startsWith('('))
+ok('and a message behind an open thread still counts as unread', (await phone.title()) === '(1) #general', await phone.title())
+await phone.locator(THREAD + '.back').click()
+await phone.waitForFunction(() => !document.title.startsWith('('))
 ok('nothing sticks out', await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
 // going

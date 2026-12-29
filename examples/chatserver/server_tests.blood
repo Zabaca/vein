@@ -14,8 +14,9 @@ fn does(me: i64, path: str, msg: chat.Msg, value: str) -> str needs { sql.Db, st
 
 fn said(p: chat.Post) -> str { "${p.name}: ${p.text}${if p.replies > 0 { " (${p.replies}${if p.fresh { " new" } else { "" }})" } else { "" }}" }
 
-/// What the page shows: the messages, then the thread.
+/// What the page shows, once it is looked at: the messages, then the thread.
 fn sees(me: i64, path: str) -> str needs { sql.Db } fails { sql.Error } {
+    let _ = look(me, at(path), false)?
     let m = load(me, at(path), chat.SHOWN)? ?? return "none"
     let out: Vec<str> = m.posts.map { p => said(p) }
     if !m.thread.is_empty() {
@@ -62,18 +63,19 @@ test "direct messages are for the two of them" {
         let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
         let (ann, bob, cy) = (person("Ann")?, person("Bob")?, person("Cy")?)
         assert sees(ann, "/dm/$bob")? == ""
-        assert does(bob, "/dm/$ann", chat.Msg.Send, "secret")? == "person $ann, person $bob"
+        assert does(bob, "/dm/$ann", chat.Msg.Send, "secret")? == "person $bob, person $ann"
         assert unread(ann)? == "Bob 1" && unread(cy)? == ""
         assert sees(ann, "/dm/$bob")? == "Bob: secret" && sees(bob, "/dm/$ann")? == "Bob: secret"
         assert sees(cy, "/dm/$bob")? == "" && sees(cy, "/dm/$ann")? == ""
 
-        // The room behind it (3) and the message (1) can't be had by another way in.
+        // The room behind it and the message (1) can't be had by another way in.
         assert sees(cy, "/c/3")? == "none" && does(cy, "/c/3", chat.Msg.Send, "x")? == "refused"
+        assert chat.route("/c/${between(ann, bob)}") is .None && chat.route("/dm/${between(ann, bob)}") is .None
         assert sees(cy, "/c/1/t/1")? == "none" && does(cy, "/c/1/t/1", chat.Msg.Reply, "x")? == "refused"
         assert sees(cy, "/dm/$bob/t/1")? == "none" && does(cy, "/dm/$ann/t/1", chat.Msg.Reply, "x")? == "refused"
 
         // Both hear of a reply, also the one who hasn't said anything in the thread.
-        assert does(bob, "/dm/$ann/t/1", chat.Msg.Reply, "still there?")? == "person $ann, person $bob"
+        assert does(bob, "/dm/$ann/t/1", chat.Msg.Reply, "still there?")? == "person $bob, person $ann"
         assert unread(ann)? == "Bob 1"
         assert sees(ann, "/dm/$bob/t/1")? == "Bob: secret (1) | Bob: secret Bob: still there?" && unread(ann)? == ""
 
@@ -96,6 +98,12 @@ test "what is typed is kept, per person and place, until it is sent" {
         let _ = does(ann, "/c/1/t/1", chat.Msg.Reply, "a reply")?
         let m = load(ann, at("/c/1/t/1"), chat.SHOWN)? ?? chat.Model {}
         assert m.draft == "half" && m.reply_draft == ""
+        // Sending from one window leaves what is half typed in another.
+        let _ = does(ann, "/c/1", chat.Msg.Send, "hi")?
+        assert (load(ann, at("/c/1"), chat.SHOWN)? ?? chat.Model {}).draft == "half"
+        let _ = does(ann, "/c/1", chat.Msg.Send, "half a line")?
+        assert (load(ann, at("/c/1"), chat.SHOWN)? ?? chat.Model {}).draft == ""
+        let _ = does(ann, "/c/1", chat.Msg.Draft, "x")?
         let _ = does(ann, "/c/1", chat.Msg.Draft, "")?
         assert (load(ann, at("/c/1"), chat.SHOWN)? ?? chat.Model {}).draft == ""
 
@@ -115,6 +123,23 @@ test "a room opens with its newest messages" {
         assert m.older && m.posts.len() == 100 && m.posts[0].text == "m51" && m.posts[99].text == "m150"
         let m = load(ann, at("/c/2"), 200)? ?? chat.Model {}
         assert !m.older && m.posts.len() == 150 && m.posts[0].text == "m1"
+
+        // Numbers say nothing of other rooms.
+        assert m.next_id == 151 && (load(ann, at("/c/1"), 100)? ?? chat.Model {}).next_id == 1
+
+        // A reply to a message further up has a way to it.
+        let bob = person("Bob")?
+        let _ = does(bob, "/c/2/t/3", chat.Msg.Reply, "late")?
+        let _ = look(ann, at("/c/2"), false)?
+        let m = load(ann, at("/c/2"), 100)? ?? chat.Model {}
+        assert m.earlier.map { p => p.text.clone() } == ["m3"] && unread(ann)? == "#random 1"
+        assert look(ann, at("/c/2/t/3"), false)? && !look(ann, at("/c/2/t/3"), false)?
+        assert (load(ann, at("/c/2"), 100)? ?? chat.Model {}).earlier.is_empty() && unread(ann)? == ""
+
+        // On a phone the open thread is all there is to see.
+        let _ = does(bob, "/c/2", chat.Msg.Send, "news")?
+        assert !look(ann, at("/c/2/t/3"), true)? && unread(ann)? == "#random 1"
+        assert look(ann, at("/c/2"), true)? && unread(ann)? == ""
     }
 }
 
@@ -142,7 +167,8 @@ test "accounts, sessions and channels" {
             assert shows(mut ann, "/c/2")? == "Vein chat []"
             assert asks(mut ann, "join", ["Ann", "short"])? == "ShortPassword stays"
             assert asks(mut ann, "join", [" ", "long enough"])? == "BadName stays"
-            assert asks(mut ann, "join", ["An\u{202E}n", "long enough"])? == "BadName stays"
+            for bad in ["An\u{202E}n", "Ann\u{FE0F}", "Ann\u{3164}", "Ann\u{180E}", "A\u{A0}nn", "A\tnn"] { assert asks(mut ann, "join", [bad.clone(), "long enough"])? == "BadName stays" }
+            assert clean("  Al   B ") == .Some("Al B")
             assert ann.cookie(COOKIE) is .None
             // Back to where they were headed.
             assert asks(mut ann, "join", [" Ann ", "long enough"])? == "ok /c/2"
