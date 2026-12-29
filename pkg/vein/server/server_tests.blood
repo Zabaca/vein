@@ -177,3 +177,46 @@ test "a route answers, redirects, fails, or leaves the address to a page" {
         }
     }
 }
+
+/// Each wait is counted and passes at once. After the third, whoever holds `held` lets go of it.
+service Waits { fn waited() -> u64 }
+
+layer LetsGo(held: i32): std.sys.Clock, Waits needs { std.sys.Net } {
+    let waits: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn waited() -> u64 { waits.load(std.sync.Ordering.Relaxed) }
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {
+        if waits.fetch_add(1, std.sync.Ordering.Relaxed) == 2 { std.sys.Net.close_quiet(std.os.from_raw(held)) }
+    }
+}
+
+test "a port in use is waited for, and said to be in use when it stays so" {
+    provide { std.sys.Net.Live } {
+        let holder = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let found = try std.sys.Net.local_port(holder)
+        let held = std.os.into_raw(move holder)
+        let port = found?
+
+        // It keeps the port: the wait ends, in words that name the address. `-1` closes nothing that is open.
+        provide { LetsGo(-1) } {
+            let why = try {
+                std.sys.Net.close_quiet(open(http.LOOPBACK, port, "$port")?)
+                "opened"
+            } catch {
+                BadSettings { why } => why
+                e => "$e"
+            }
+            assert why == "can't listen on `$port`: the port is in use. Stop what has it, or give another"
+            assert Waits.waited() == PORT_TRIES
+        }
+
+        // It lets go while being waited for: the port is taken.
+        provide { LetsGo(held) } {
+            let listener = open(http.LOOPBACK, port, "$port")?
+            defer std.sys.Net.close_quiet(move listener)
+            assert Waits.waited() == 3
+        }
+    }
+}

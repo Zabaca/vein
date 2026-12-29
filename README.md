@@ -210,7 +210,7 @@ The app's `main` says how to reach it:
 vein.server.serve(vein.server.Settings { listen: "0.0.0.0:3000", files: "files", sites: ["https://todo.example.com"] })
 ```
 
-- `listen`: a port alone (`3000`) is for this machine only. `0.0.0.0:3000` lets in every machine that can reach this one, over IPv4.
+- `listen`: a port alone (`3000`) is for this machine only. `0.0.0.0:3000` lets in every machine that can reach this one, over IPv4. A port that is still in use is waited for, two seconds at most, so an app stopped and started again at once comes up.
 - `sites`: the addresses visitors use. The server answers 421 to any other name but `localhost`, so another website can't pose as this one. It doesn't keep anyone out: that is for the app or a firewall. On an `https` site, cookies are marked secure.
 
 Vein doesn't do HTTPS itself. Put a proxy or a host that does in front, and have it pass on the `Host` header (`proxy_set_header Host $host;` in nginx). Without that, every visitor looks local and cookies aren't marked secure.
