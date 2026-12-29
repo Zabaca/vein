@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Vein: the whole web app in Blood</title>
+<meta name="description" content="An experimental web framework for Blood. The page, its behaviour and its server, all written in Blood.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg class="defs" width="0" height="0" aria-hidden="true">
+  <filter id="stamp" x="-10%" y="-30%" width="120%" height="160%"><feTurbulence type="fractalNoise" baseFrequency=".045 .09" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="4" xChannelSelector="R" yChannelSelector="G"/></filter>
+  <filter id="ink" x="-5%" y="-10%" width="110%" height="120%"><feTurbulence type="fractalNoise" baseFrequency=".08" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="2.5" xChannelSelector="R" yChannelSelector="G"/></filter>
+</svg>
+<div class="glow" aria-hidden="true"></div>
+
+<header>
+  <a class="top" href="https://github.com/Zabaca/vein">GitHub</a>
+  <h1 class="logo">
+    <svg viewBox="0 0 46 60" width="46" height="60" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke-width="10" d="M23 55V38"/><path stroke-width="8" d="M23 39C23 27 9 28 8 8"/><path stroke-width="8" d="M23 39C23 25 38 26 38 7"/><path stroke-width="5" d="M24 24C22 16 24 12 23 5"/></svg>
+    <b>VEIN</b>
+  </h1>
+  <div class="pitch">
+    <p>write the whole web app in <span class="stamp">Blood</span>: the page, its behaviour, its server.</p>
+    <p>the server draws the first page. the <span class="stamp">same code</span> then runs in the browser.</p>
+    <p>pages stay <span class="stamp">live</span> by themselves. no JavaScript of your own beyond a few lines.</p>
+  </div>
+  <p class="warning"><span>an experiment.</span> Blood is pre-alpha, and Vein has only run its own examples. don't put it in front of users.</p>
+  <div class="start">
+    <div class="tabs" role="tablist" aria-label="how to start">
+      <button type="button" role="tab" id="tab-agent" aria-controls="panel-agent" aria-selected="true" class="on">agent</button>
+      <button type="button" role="tab" id="tab-terminal" aria-controls="panel-terminal" aria-selected="false" tabindex="-1">terminal</button>
+    </div>
+    <div class="box panel" role="tabpanel" id="panel-agent" aria-labelledby="tab-agent">
+      <pre class="wrap"><code>Set up Vein from https://github.com/Zabaca/vein and make me a new app.</code></pre>
+      <button type="button" class="copy" hidden>copy</button>
+    </div>
+    <div class="box panel" role="tabpanel" id="panel-terminal" aria-labelledby="tab-terminal">
+      <pre class="wrap"><code>bunx github:Zabaca/vein new my-app
+cd my-app
+bun install
+bun run dev</code></pre>
+      <button type="button" class="copy" hidden>copy</button>
+      <p class="note">needs Blood 0.0.25, Bun, Git, and a C compiler that can target WebAssembly. then open http://127.0.0.1:3000.</p>
+    </div>
+    <p class="links"><a href="https://github.com/Zabaca/vein">Vein on GitHub</a></p>
+  </div>
+</header>
+
+<main>
+<section aria-labelledby="h-file">
+  <div class="side">
+    <h2 id="h-file">one file</h2>
+    <p>this is the heart of the counter example. the counter is that example, compiled and running in this page.</p>
+  </div>
+  <div>
+    <div class="demo">
+      <div class="box code">
+<pre><code><span class="k">fn</span> draw(m: Self, <span class="k">mut</span> page: vein.Page) -> html.Html {
+    vein"""
+    &lt;h1>${"${m.count}"}&lt;/h1>
+    &lt;button <span class="stamp as-is">@click</span>=${Msg.Down}>Less&lt;/button> &lt;button <span class="stamp as-is">@click</span>=${Msg.Up}>More&lt;/button>
+    &lt;label>By &lt;input value="${"${m.step}"}" @input=${Msg.Step}>&lt;/label>
+    """
+}
+<span class="k">fn</span> on(<span class="k">mut</span> m: Self, <span class="k">move</span> msg: Msg, <span class="k">mut</span> ev: vein.Event) {
+    <span class="k">match</span> msg {
+        .Up => m.count += m.step
+        .Down => m.count -= m.step
+        .Step => m.step = std.num.parse_i64(ev.value) ?? m.step
+    }
+}</code></pre>
+      </div>
+      <div class="counter">
+        <p class="say">press a button.</p>
+        <div id="counter"><p class="note">the counter needs JavaScript and WebAssembly, and a page opened from a web server.</p></div>
+      </div>
+    </div>
+    <p class="links"><a href="https://github.com/Zabaca/vein/blob/main/examples/counter/counter.blood">the whole file</a></p>
+  </div>
+</section>
+
+<section aria-labelledby="h-live">
+  <div class="side">
+    <h2 id="h-live">live pages</h2>
+    <p>a page that is open updates by itself when another one changes what it shows.</p>
+  </div>
+  <div>
+    <div class="pair">
+      <fieldset class="box mini">
+        <legend>one page</legend>
+        <label><input type="checkbox" data-item="0"><span>water the plants</span></label>
+        <label><input type="checkbox" data-item="1" checked><span>post the letter</span></label>
+        <label><input type="checkbox" data-item="2"><span>feed the cat</span></label>
+      </fieldset>
+      <div class="link" aria-hidden="true"></div>
+      <fieldset class="box mini">
+        <legend>another device</legend>
+        <label><input type="checkbox" data-item="0"><span>water the plants</span></label>
+        <label><input type="checkbox" data-item="1" checked><span>post the letter</span></label>
+        <label><input type="checkbox" data-item="2"><span>feed the cat</span></label>
+      </fieldset>
+    </div>
+    <p class="note">tick one and the other follows. this is a drawing with a few lines of script, not Vein running.</p>
+    <p class="fact">a tick in a list of 1,000 takes the server about <span class="stamp unit">0.3 ms</span> and sends 0.1 KB back.</p>
+  </div>
+</section>
+
+<section aria-labelledby="h-react">
+  <div class="side">
+    <h2 id="h-react">close to React</h2>
+    <p>the todo example with 1,000 rows, against the same app in React 19. milliseconds, shorter is faster.</p>
+  </div>
+  <div class="chart">
+    <p class="key"><span class="swatch vein"></span>Vein <span class="swatch react"></span>React</p>
+    <h3>type a letter in the add box</h3>
+    <div class="row"><span>Vein</span><div class="bar" aria-hidden="true"><i style="--ms:.1"></i></div><b>0.1</b></div>
+    <div class="row react"><span>React</span><div class="bar" aria-hidden="true"><i style="--ms:.1"></i></div><b>0.1</b></div>
+    <h3>change every tenth row</h3>
+    <div class="row"><span>Vein</span><div class="bar" aria-hidden="true"><i style="--ms:2.5"></i></div><b>2.5</b></div>
+    <div class="row react"><span>React</span><div class="bar" aria-hidden="true"><i style="--ms:.9"></i></div><b>0.9</b></div>
+    <h3>reverse the list</h3>
+    <div class="row"><span>Vein</span><div class="bar" aria-hidden="true"><i style="--ms:17"></i></div><b>17</b></div>
+    <div class="row react"><span>React</span><div class="bar" aria-hidden="true"><i style="--ms:17"></i></div><b>17</b></div>
+    <h3>replace every row</h3>
+    <div class="row"><span>Vein</span><div class="bar" aria-hidden="true"><i style="--ms:27"></i></div><b>27</b></div>
+    <div class="row react"><span>React</span><div class="bar" aria-hidden="true"><i style="--ms:22"></i></div><b>22</b></div>
+  </div>
+</section>
+
+<section aria-labelledby="h-calls">
+  <div class="side">
+    <h2 id="h-calls">typed server calls</h2>
+    <p>add an error, and every place that doesn't handle it stops compiling.</p>
+  </div>
+  <div>
+    <div class="box code">
+<pre><code>@derive(vein.Remote)
+<span class="k">pub</span> <span class="k">service</span> Api {
+    <span class="c">/// Renames a todo, unless another has that title. Answers the title as saved.</span>
+    <span class="k">fn</span> rename(id: u64, title: str) -> str <span class="k">fails</span> { <span class="stamp as-is">TitleTaken</span>, Gone, vein.Failed }
+}</code></pre>
+    </div>
+    <p class="links"><a href="https://github.com/Zabaca/vein/blob/main/examples/todo/api.blood">the todo example's api</a></p>
+  </div>
+</section>
+</main>
+
+<footer>Vein is made by Zabaca. It is not part of the Blood project.</footer>
+
+<script src="page.js"></script>
+<script type="module">
+  import { mount } from './bridge.js'
+  // The counter example, compiled, with no server behind it. To make counter.wasm again, from the repository:
+  //   blood build counter.root --emit cdylib --target wasm32-unknown-unknown -o site/counter.wasm
+  // bridge.js is a copy of web/bridge.js, and the two go together.
+  mount(document.getElementById('counter'), './counter.wasm').catch(e => console.error('the counter did not start', e))
+</script>
+</body>
+</html>
