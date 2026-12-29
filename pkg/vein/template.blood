@@ -6,59 +6,476 @@ pub trait Hole {
     fn write(v: Self, mut b: Template) -> ()
 }
 
-impl Hole for str { fn write(v: str, mut b: Template) { b.inner.val(v) } }
-impl Hole for u64 { fn write(v: u64, mut b: Template) { b.inner.val(v) } }
-impl Hole for bool { fn write(v: bool, mut b: Template) { b.inner.val(v) } }
-impl Hole for html.Html { fn write(v: html.Html, mut b: Template) { b.inner.val(v) } }
-impl Hole for html.Attr { fn write(v: html.Attr, mut b: Template) { b.inner.val(v) } }
-impl Hole for Option<html.Attr> { fn write(v: Option<html.Attr>, mut b: Template) { b.inner.val(v) } }
-impl Hole for Vec<html.Html> { fn write(v: Vec<html.Html>, mut b: Template) { b.inner.val(v) } }
+// While a row is drawn (`log`), the hole is Vein's own to write; otherwise it is `html`'s.
+impl Hole for str {
+    fn write(v: str, mut b: Template) { if b.log != 0 { b.value(v) } else { b.inner.val(v) } }
+}
+impl Hole for u64 {
+    fn write(v: u64, mut b: Template) { if b.log != 0 { b.value("$v") } else { b.inner.val(v) } }
+}
+impl Hole for bool {
+    fn write(v: bool, mut b: Template) { if b.log != 0 { b.value("$v") } else { b.inner.val(v) } }
+}
+impl Hole for html.Html {
+    fn write(v: html.Html, mut b: Template) { if b.log != 0 { b.nest(v) } else { b.inner.val(v) } }
+}
+impl Hole for html.Attr {
+    fn write(v: html.Attr, mut b: Template) { if b.log != 0 { b.attr(.Some(v.clone())) } else { b.inner.val(v) } }
+}
+impl Hole for Option<html.Attr> {
+    fn write(v: Option<html.Attr>, mut b: Template) { if b.log != 0 { b.attr(v) } else { b.inner.val(v) } }
+}
+impl Hole for Vec<html.Html> {
+    fn write(v: Vec<html.Html>, mut b: Template) {
+        if b.log != 0 { b.place(.Text); for h in v { b.nest(h) } } else { b.inner.val(v) }
+    }
+}
 
 pub struct Template {
     priv inner: html.Interpolator
     /// Inside `@click=`: the next hole must be a message, and the quote opened here needs closing.
     priv handler: bool = false
+    /// Not 0 while [[Page.each]] draws a row in the browser. The template then writes `out` itself, the same HTML as
+    /// `html` would, and keeps it in two parts too, so that the page can be handed the values alone: its fixed text,
+    /// with a NUL where each value goes, and the values, a NUL after each. It escapes plain text and plain attributes,
+    /// and asks `html` about any other attribute.
+    priv log: u64 = 0
+    /// Something here is for `html` alone to write: the row is drawn again without all this.
+    priv bad: bool = false
+    priv out: str = ""
+    priv shape: str = ""
+    priv vals: str = ""
+    /// Where the fixed text so far has got to, to know what a hole is in.
+    priv at: At = .Text
+    priv quote: u8 = 0
+    /// The last tag's name and attribute's name, as places in `out`.
+    priv tag_from: u64 = 0
+    priv tag_to: u64 = 0
+    priv name_from: u64 = 0
+    priv name_to: u64 = 0
+    /// Where the attribute's value starts in `out`, `shape` and `vals`, and whether Vein may escape it by itself.
+    priv from_out: u64 = 0
+    priv from_shape: u64 = 0
+    priv from_vals: u64 = 0
+    priv plain: bool = false
+    /// How many drawings, formulas and the like are open, where `html` has rules of its own.
+    priv foreign: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum At { Text, Less, Name, Tag, Attr, After, Before, Quoted, Bare, End }
+
+/// A finished template, until the one it is put into, or `each`, asks for its parts.
+struct Piece {
+    html: str
+    shape: str
+    vals: str
+}
+
+/// Where a row's templates leave their pieces for `each`.
+struct Recorder {
+    /// A row is being drawn.
+    on: bool = false
+    /// A template of this row is for `html` alone to write.
+    bad: bool = false
+    pieces: Vec<Piece> = []
+}
+
+// Blood has no globals, and a template is made by code that is handed nothing. So the recorder is the first box of
+// the WebAssembly module, made before the app's: its number follows from any other box's, being the same build's
+// first slot, never used before. A box is known by its type, so if something else came first, this finds nothing
+// and rows go to the page as HTML.
+fn recorder() -> u64 {
+    // Only in WebAssembly: the server's templates do nothing extra.
+    if std.os.target_os() != 3u8 { return 0 }
+    let probe = std.hot.box_new<Recorder>(Recorder {})
+    if std.hot.try_box_into_inner<Recorder>(probe) is .Some(was) {}
+    // A box's number is its build's tag, then 20 bits of how often its slot was used and 16 of the slot.
+    (((probe >> 36u64) << 20u64 | 1u64) << 16u64) | 1u64
+}
+
+/// Makes the recorder; `vein.run` does so before anything else.
+fn record_rows() {
+    if std.os.target_os() == 3u8 { let made = std.hot.box_new<Recorder>(Recorder {}) }
+}
+
+/// Draws a row for its parts alone: none where the page needs the HTML as `html` writes it, which is then drawn anew,
+/// and none without a recorder, as on the server.
+fn parts<K: Row>(row: K, log: u64) -> Option<Piece> {
+    let start = opened(log) ?? return .None
+    close(log, move start, true)
+    let out = Row.draw(row)
+    let r = opened(log) ?? return .None
+    let found: Option<Piece> = .None
+    // The row's own template finished last.
+    if (try r.pieces.pop()) is .Ok(last) {
+        if !r.bad && last.html == html.Html.as_str(out) { found = .Some(move last) }
+    }
+    r.pieces.clear()
+    r.bad = false
+    close(log, move r, false)
+    found
+}
+
+@inline(never)
+fn opened(log: u64) -> Option<Recorder> {
+    if log == 0 { return .None }
+    std.hot.try_box_take<Recorder>(log)
+}
+
+@inline(never)
+fn close(log: u64, move r: Recorder, on: bool) {
+    let next = move r
+    next.on = on
+    std.hot.box_put<Recorder>(log, move next)
+}
+
+/// The recorder, while a row is drawn, and otherwise 0.
+fn drawing_row() -> u64 {
+    let log = recorder()
+    let r = opened(log) ?? return 0
+    let on = r.on
+    close(log, move r, on)
+    if on { log } else { 0 }
+}
+
+fn Template.value(mut b: Template, v: str) {
+    let bytes: [u8] = v
+    let special = false
+    for c in bytes {
+        // A NUL would read as a mark, and a carriage return means more to the browser's parser than by itself.
+        if c == 0 || c == 13 { b.bad = true; return }
+        if c == '&' || c == '<' || c == '>' || c == '"' || c == 39 { special = true }
+    }
+    // Inside a drawing or a formula `html` has rules of its own for attributes.
+    if !(b.at == .Text || (b.at == .Quoted && (b.plain || b.foreign == 0))) { b.bad = true; return }
+    if special { b.out.push(html.escape_text(v)) } else { b.out.push(v) }
+    b.shape.push("\0")
+    b.vals.push(v)
+    b.vals.push("\0")
+}
+
+/// Marks the row for `html` unless the hole is where it is expected.
+fn Template.place(mut b: Template, at: At) {
+    if b.at != at || b.foreign != 0 { b.bad = true }
+}
+
+/// Fixed text.
+fn Template.fixed(mut b: Template, s: str) {
+    let bytes: [u8] = s
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { b.bad = true; return }
+    let from = b.out.len()
+    b.out.push(s)
+    let kept = b.shape.len()
+    b.shape.push(s)
+    b.read(from, kept)
+}
+
+/// Follows the fixed text from `from` in `out`, which is at `kept` in `shape`, to know what the next hole is in.
+fn Template.read(mut b: Template, from: u64, kept: u64) {
+    let n = b.out.len()
+    let i = from
+    while i < n && !b.bad {
+        let c = b.out.byte(i)
+        let blank = c == ' ' || c == 10 || c == 9 || c == 13 || c == 12
+        match b.at {
+            .Text => {
+                let bytes: [u8] = b.out
+                i = std.bytes.find_byte(bytes, i, n, '<')
+                if i < n { b.at = .Less; i += 1 }
+            }
+            .Less => {
+                if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+                    b.tag_from = i
+                    b.tag_to = i
+                    b.at = .Name
+                } else if c == '/' {
+                    b.tag_from = i + 1
+                    b.tag_to = i + 1
+                    b.at = .End
+                    i += 1
+                } else if c == '!' || c == '?' {
+                    b.bad = true
+                } else {
+                    b.at = .Text
+                }
+            }
+            .Name => {
+                if blank || c == '/' || c == '>' {
+                    b.tag_to = i
+                    b.at = .Tag
+                } else {
+                    // `html` minds no case, and the names below are in lower case.
+                    if c >= 'A' && c <= 'Z' { b.bad = true }
+                    i += 1
+                }
+            }
+            .Tag => {
+                if blank || c == '/' {
+                    i += 1
+                } else if c == '>' {
+                    b.opened(b.out.byte(i - 1) == '/')
+                    b.at = .Text
+                    i += 1
+                } else {
+                    b.name_from = i
+                    b.name_to = i
+                    b.at = .Attr
+                    i += 1
+                }
+            }
+            .Attr => {
+                if blank || c == '=' {
+                    b.name_to = i
+                    b.at = if c == '=' { .Before } else { .After }
+                    i += 1
+                } else if c == '/' || c == '>' {
+                    b.at = .Tag
+                } else {
+                    i += 1
+                }
+            }
+            .After => {
+                if blank { i += 1 } else if c == '=' { b.at = .Before; i += 1 } else { b.at = .Tag }
+            }
+            .Before => {
+                if blank {
+                    i += 1
+                } else if c == '"' || c == 39 {
+                    b.quote = c
+                    b.at = .Quoted
+                    b.plain = plain(b.out[b.name_from..b.name_to])
+                    i += 1
+                    // As many bytes of this chunk are left in `out` as in `shape`.
+                    b.from_out = i
+                    b.from_shape = kept + (i - from)
+                    b.from_vals = b.vals.len()
+                } else {
+                    b.at = .Bare
+                }
+            }
+            .Quoted => {
+                let bytes: [u8] = b.out
+                i = std.bytes.find_byte(bytes, i, n, b.quote)
+                if i < n {
+                    if !b.plain && b.vals.len() > b.from_vals { b.ask(i, b.shape.len() - (n - i)) }
+                    b.at = .Tag
+                    i += 1
+                }
+            }
+            .Bare => {
+                if blank || c == '>' { b.at = .Tag } else { i += 1 }
+            }
+            .End => {
+                let bytes: [u8] = b.out
+                i = std.bytes.find_byte(bytes, i, n, '>')
+                if i < n {
+                    if foreign(b.out[b.tag_from..i]) && b.foreign > 0 { b.foreign -= 1 }
+                    b.at = .Text
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+fn Template.opened(mut b: Template, closed: bool) {
+    let tag: str = b.out[b.tag_from..b.tag_to]
+    if foreign(tag) {
+        if !closed { b.foreign += 1 }
+    } else if among(tag, ["script", "style", "textarea", "title", "iframe", "noscript", "noembed", "noframes", "xmp", "plaintext"]) {
+        // Their insides are read as something else.
+        b.bad = true
+    }
+}
+
+priv fn foreign(tag: str) -> bool { among(tag, ["svg", "math", "select", "template"]) }
+
+/// The attributes that any text may be written into with no more than escaping. `html` is asked about every other,
+/// every address among them.
+priv fn plain(name: str) -> bool {
+    // `html` goes by what comes after a colon, and minds no case: `data-x:href` is an address to it.
+    let bytes: [u8] = name
+    for c in bytes { if c == ':' || (c >= 'A' && c <= 'Z') { return false } }
+    if name.starts_with("data-") { return !name.starts_with("data-on") && !name.starts_with("data-hx-on") }
+    name.starts_with("aria-") || among(name, ["class", "id", "title", "alt", "value", "name", "placeholder"])
+}
+
+priv fn among(name: str, all: [str]) -> bool {
+    for one in all { if one == name { return true } }
+    false
+}
+
+/// Has `html` write an attribute's value, the one that ends at `to` in `out` and `until` in `shape`: unless it writes
+/// the same, as it doesn't for an address it refuses, the row is its to draw.
+fn Template.ask(mut b: Template, to: u64, until: u64) {
+    let start = "<${b.out[b.tag_from..b.tag_to]} ${b.out[b.name_from..b.name_to]}=\""
+    let one = html.begin(1, 64)
+    one.lit(start)
+    let shape: [u8] = b.shape
+    let vals: [u8] = b.vals
+    let at = b.from_shape
+    let next = b.from_vals
+    loop {
+        let hole = std.bytes.find_byte(shape, at, until, 0)
+        let fixed: str = b.shape[at..hole].clone()
+        one.lit(fixed)
+        if hole == until { break }
+        let end = std.bytes.find_byte(vals, next, vals.len(), 0)
+        let value: str = b.vals[next..end].clone()
+        one.val(value)
+        at = hole + 1
+        next = end + 1
+    }
+    one.lit("\">")
+    let written = html.Html.into_str(html.Interpolator.finish(move one))
+    let ours: str = "$start${b.out[b.from_out..to]}\">"
+    if written != ours { b.bad = true }
+}
+
+/// HTML in a hole. A template's parts become parts of this one, and anything else is fixed text.
+fn Template.nest(mut b: Template, h: html.Html) {
+    b.place(.Text)
+    let text = html.Html.as_str(h)
+    if text.is_empty() || b.bad { return }
+    let found = false
+    if opened(b.log) is .Some(r) {
+        let i = r.pieces.len()
+        while i > 0 {
+            i -= 1
+            if r.pieces[i].html == text {
+                b.out.push(text)
+                b.shape.push(r.pieces[i].shape)
+                b.vals.push(r.pieces[i].vals)
+                found = true
+                break
+            }
+        }
+        close(b.log, move r, true)
+    }
+    if !found {
+        let bytes: [u8] = text
+        if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { b.bad = true; return }
+        b.out.push(text)
+        b.shape.push(text)
+    }
+}
+
+/// An attribute in a hole, or none: its name is fixed text, and what it says is a value.
+fn Template.attr(mut b: Template, a: Option<html.Attr>) {
+    if !(b.at == .Tag || b.at == .After) || b.foreign != 0 { b.bad = true }
+    let .Some(it) = a else { return }
+    if b.bad { return }
+    // As `html` writes it, without the tag around it: a space, the name and what it says.
+    let one = html.Html.into_str(html"<i ${it.clone()}>")
+    if one.len() < 5 { return }
+    let s: str = one[2..one.len() - 1].clone()
+    let last = b.out.byte(b.out.len() - 1)
+    // After a space of its own, `html` writes the attribute without one.
+    let spaced = last == ' ' || last == 10 || last == 9 || last == 13 || last == 12
+    let skip: u64 = if spaced { 1 } else { 0 }
+    let bytes: [u8] = s
+    let quote = std.bytes.find_byte(bytes, 0, bytes.len(), '"')
+    b.at = .Tag
+    if quote == bytes.len() {
+        let flag: str = s[skip..s.len()].clone()
+        b.out.push(flag)
+        b.shape.push(flag)
+        return
+    }
+    let head: str = s[skip..quote + 1].clone()
+    b.out.push(head)
+    b.shape.push(head)
+    let said: str = s[quote + 1..s.len() - 1].clone()
+    b.at = .Quoted
+    b.value(unescaped(said))
+    b.at = .Tag
+    b.out.push("\"")
+    b.shape.push("\"")
+}
+
+/// Undoes `html.escape_text`.
+priv fn unescaped(s: str) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let i = 0u64
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c != '&' {
+            out.push_byte(c)
+            i += 1
+            continue
+        }
+        // `&amp;`, `&lt;`, `&gt;`, `&quot;` or `&#39;`, told apart by the second byte.
+        let n = bytes[i + 1]
+        out.push_byte(if n == 'a' { '&' } else if n == 'l' { '<' } else if n == 'g' { '>' } else if n == 'q' { '"' } else { 39 })
+        while bytes[i] != ';' { i += 1 }
+        i += 1
+    }
+    out.into_str_lossy()
 }
 
 @interpolator
 pub fn begin(holes: u64, static_bytes: u64) -> Template {
-    Template { inner: html.begin(holes, static_bytes) }
+    let log = drawing_row()
+    // While a row is drawn `html` is handed nothing, so it needs no room.
+    let inner = if log == 0 { html.begin(holes, static_bytes) } else { html.begin(0, 0) }
+    let t = Template { inner, log }
+    if log != 0 {
+        t.out.reserve(static_bytes + holes * 16)
+        t.shape.reserve(static_bytes + holes * 8)
+        t.vals.reserve(holes * 16)
+    }
+    t
 }
 
 priv const EVENTS: [str; 9] = [
     "click", "input", "change", "submit", "blur", "reorder", "keydown", "keydown.enter", "keydown.escape",
 ]
 
+fn Template.emit(mut b: Template, chunk: str) {
+    if b.log != 0 { b.fixed(chunk) } else { b.inner.lit(chunk) }
+}
+
 pub fn Template.lit(mut b: Template, chunk: str) {
     if b.handler {
-        b.inner.lit("\"")
+        b.emit("\"")
         b.handler = false
     }
-    if !chunk.ends_with("=") { b.inner.lit(chunk); return }
+    if !chunk.ends_with("=") { b.emit(chunk); return }
     for i in 0..EVENTS.len() {
         let tail = " @${EVENTS[i]}="
         if chunk.ends_with(tail) {
             let head: str = chunk[0..chunk.len() - tail.len()]
-            b.inner.lit(head)
-            b.inner.lit(" data-v-${EVENTS[i]}=\"")
+            b.emit(head)
+            b.emit(" data-v-${EVENTS[i]}=\"")
             b.handler = true
             return
         }
     }
-    b.inner.lit(chunk)
+    b.emit(chunk)
 }
 
 pub fn Template.val<T: Hole>(mut b: Template, v: T) { Hole.write(v, mut b) }
 
 pub fn Template.finish(move b: Template) -> html.Html {
     let t = move b
-    if t.handler { t.inner.lit("\"") }
-    html.Interpolator.finish(move t.inner)
+    if t.handler { t.emit("\"") }
+    let Template { inner, log, bad, out, shape, vals, at, foreign, .. } = t
+    if log == 0 { return html.Interpolator.finish(move inner) }
+    let unsure = bad || at != .Text || foreign != 0
+    if opened(log) is .Some(r) {
+        if unsure { r.bad = true }
+        r.pieces.push(Piece { html: out.clone(), shape: move shape, vals: move vals })
+        close(log, move r, true)
+    }
+    html.Html.raw_trusted(move out)
 }
 
 /// Writes a message into an `@event=` hole. Anywhere else, a misspelled event included, it traps: the
 /// alternative is a button that silently does nothing.
 pub fn write_msg<M: std.Json>(msg: M, mut b: Template) {
     assert b.handler
-    b.inner.text(std.json.encode(msg))
+    let json = std.json.encode(msg)
+    if b.log != 0 { b.value(json) } else { b.inner.text(json) }
 }

@@ -15,11 +15,12 @@ const swap = (text, from, to) => {
 const files = {
   // The one under test counts the rows it did its own way.
   'bridge.js': swap(
-    swap(bridge, 'const row = shape.proto.cloneNode(true),', 'window.made++\n  const row = shape.proto.cloneNode(true),'),
+    swap(bridge, 'const row = made.proto.cloneNode(true),', 'window.made++\n  const row = made.proto.cloneNode(true),'),
     'on.vals = vals\n',
     'on.vals = vals\n  window.updated++\n',
   ),
-  'plain.js': swap(bridge, 'const lift = html =>', "const lift = html => html.replace(/<!--vein[+.]-->/g, ''),\n  unused = html =>"),
+  // The other has the app write every row as `html` does, and parses it.
+  'plain.js': swap(bridge, 'app = run(OPEN)\n', "app = run(OPEN, 'html')\n"),
 }
 const srv = Bun.serve({
   port: 0,
@@ -64,7 +65,7 @@ const res = await p.evaluate(async () => {
     ...['&amp;', '&quot;', '&lt;', '&#39;', '&nbsp;', '&am', 'javascript:window.broke=1', 'JaVaScRiPt:', 'data:text/html,x', 'vbscript:x'],
   ]
   const word = () => Array.from({ length: pick(4) }, () => BITS[pick(BITS.length)]).join('')
-  const row = id => ({ id, kind: pick(3) ? pick(4) : pick(8), a: word(), b: word(), on: !pick(2) })
+  const row = id => ({ id, kind: pick(3) ? pick(4) : pick(12), a: word(), b: word(), on: !pick(2) })
   // The page with all that can be seen or read back: elements, attributes, texts, and what is in the fields.
   const shown = n =>
     n.nodeType !== 1
@@ -100,6 +101,12 @@ const res = await p.evaluate(async () => {
     drawn += list.length
     // Sometimes the elements are new to the bridge, as those of a page the server drew.
     if (!pick(25)) for (const side of sides) side.root.innerHTML = side.root.innerHTML
+    // And now and then a text of the row's own is not what was drawn there.
+    if (!pick(25))
+      for (const side of sides) {
+        side.root.innerHTML = side.root.innerHTML
+        for (const link of side.root.querySelectorAll('li > a + a')) link.nextSibling.data = ' changed '
+      }
     for (const side of sides) side.app.send('Rows', JSON.stringify(list))
     steps++
     const [a, c] = sides.map(s => JSON.stringify([...s.root.children].map(shown)))

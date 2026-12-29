@@ -82,6 +82,19 @@ impl vein.Row for Odd {
             7 => vein"""
                 <i data-n=${r.id}>${r.a}</i>
                 """
+            // A shape of each row's own, so there is no end of them.
+            8 => html.Html.raw_trusted("<i class=\"n${r.id}\">x</i>")
+            // What `&amp` and the value would make together.
+            9 => vein"""
+                <i>&amp${r.a}</i>
+                """
+            // Attributes that are `html`'s to write, and fixed drawings.
+            10 => vein"""
+                <b style="${r.a}">${r.b}</b><i lang='${r.a}'>x</i>
+                """
+            11 => vein"""
+                <svg viewBox="0 0 1 1"><path d="M0 0"/></svg><a href='${r.a}'>${r.b}</a>
+                """
             _ => html.Html.empty()
         }
         vein"""

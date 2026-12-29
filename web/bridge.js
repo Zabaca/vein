@@ -24,7 +24,8 @@ const OPEN = 0,
   SENDING = 16,
   PART = 17,
   PART_SEND = 18,
-  KEEP = 19
+  KEEP = 19,
+  ROWS = 20
 const MISFIT = 1
 
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
@@ -75,18 +76,42 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   let app = 0n
   app = run(OPEN)
 
-  // Parses what the app drew, without its rows. In a drawing, a formula or straight in a table, a row means something
-  // else to the parser than by itself, so with a list there all is parsed as one.
+  // The shapes the app has told of, by their numbers, and reading its rows that are sent as values: see `page.blood`.
+  const shapes = new Map()
+  function take_rows() {
+    const n = run(ROWS),
+      f = n ? read(n).split('\0') : ['']
+    drawn = []
+    for (let i = 0; i < f.length - 1;) {
+      const id = f[i++]
+      if (id !== '+') {
+        const shape = shapes.get(id)
+        drawn.push({ shape, vals: f.slice(i, (i += shape.parts.length - 1)) })
+        continue
+      }
+      const at = f[i++],
+        parts = Number(f[i++]) + 1
+      shapes.set(at, { parts: f.slice(i, (i += parts)) })
+    }
+  }
+  // Parses what the app drew. In a drawing, a formula or straight in a table, a row means something else to the parser
+  // than by itself, so with a list there the rows are put back and parsed with the rest.
   const draft = html => {
-    tpl.innerHTML = lift(html)
+    tpl.innerHTML = html
     if (!/<(svg|math|table)[\s>]/i.test(html)) return
     const notes = document.createTreeWalker(tpl.content, NodeFilter.SHOW_COMMENT)
     while (notes.nextNode()) {
       const up = notes.currentNode.parentElement
-      if (!note(notes.currentNode) || !up || (up.namespaceURI === root.namespaceURI && up.nodeName !== 'TABLE')) continue
-      tpl.innerHTML = html.replace(/<!--vein[+.]-->/g, '')
+      if (notes.currentNode.data[4] !== '@' || !up || (up.namespaceURI === root.namespaceURI && up.nodeName !== 'TABLE')) continue
+      tpl.innerHTML = html.replace(/<!--vein@(\d+)-->/g, (all, i) => (drawn[i] ? whole(drawn[i]) : all))
       return
     }
+  }
+  // The page as the app drew it just now; `n` is what `HTML` answered.
+  function drawing(n) {
+    const html = read(n - 1)
+    take_rows()
+    draft(html)
   }
 
   // What is on the page now, list by list: the rows a note from the app can stand for.
@@ -133,11 +158,11 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     try {
       if (part) fill_part(...part)
       else {
-        draft(read(n - 1))
+        drawing(n)
         children(root, tpl.content)
         // A row the app left out isn't where it was, as when the element around its list was replaced.
         if (lost) {
-          draft(read(run(HTML, 'whole') - 1))
+          drawing(run(HTML, 'whole'))
           children(root, tpl.content)
         }
       }
@@ -174,7 +199,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   function send(msg, value = '', typing = false, picked = []) {
     if (picked.length) run(FILES, JSON.stringify(picked.map(name)))
-    if (run(SEND, msg, value) === MISFIT) console.error(`Vein: the page has no message ${msg}. A component must tell one of the page’s own.`)
+    if (run(SEND, msg, value) === MISFIT)
+      console.error(`Vein: the page has no message ${msg}. A component must tell one of the page’s own.`)
     render()
     if (server && run(SAVES, msg)) keep(msg, value, typing)
     for (const c of JSON.parse(text(CALLS) || '[]')) {
@@ -631,113 +657,62 @@ function reorder(root, ask) {
 }
 
 // A component is told from its neighbours by its name.
-const keyOf = n => (n.nodeType === 1 ? (n.getAttribute('data-v-key') ?? (n.nodeName === 'VEIN-C' ? `\0${n.getAttribute('data-v-c')}` : null)) : null)
+const keyOf = n =>
+  n.nodeType === 1 ? (n.getAttribute('data-v-key') ?? (n.nodeName === 'VEIN-C' ? `\0${n.getAttribute('data-v-c')}` : null)) : null
 // JSX's rule: whitespace that spans a line break is layout of the source, not content.
 const layout = s => s.includes('\n') && !s.trim()
 const blank = n => n.nodeType === 3 && layout(n.data)
 
-// Of the render under way: the last `autofocus` element added, the app's lists, whether a row was missing, and the HTML
-// of each row the app drew.
+// Of the render under way: the last `autofocus` element added, the app's lists, whether a row was missing, and the rows
+// the app sent as values.
 let fresh = null,
   lists = null,
   lost = false,
   drawn = []
 
-// A row the app drew comes between `vein+` and `vein.`, as `page.blood` writes it. It is taken out of the page's HTML,
-// so that the browser doesn't parse it, and `vein*4` stands where it was.
-const lift = html =>
-  html.replace(/<!--vein\+-->([\s\S]*?)<!--vein\.-->/g, (_, row) => `<!--vein*${drawn.push(row) - 1}-->`)
-
-// Rows of one template differ only in their texts and in the values of their attributes. The rest is its shape: the
-// browser parses that once, and after that a row is a copy of it, or the element it already is, with those texts and
-// values set where they differ. Nothing is parsed as HTML again, so a value can't become markup.
-const SLOT = /(="[^"]*"|='[^']*'|>[^<]*<)/,
-  UNQUOTED = /=(?!["'])[^\s<>]/
-const shapes = new Map(), // by the HTML around the texts and values: a shape, or null for one done the old way
-  rowsOn = new WeakMap() // by element: what was last set on it
-// Stands for the n-th text or value while the browser parses a shape.
-const HOLE = '\uE000'
-// Where a change of text or value means more than the change, or where the parser treats text its own way.
+// A row sent as its values is one of a shape: the fixed text of its HTML, with a value between each two parts. The
+// browser parses a shape once, and after that a row is a copy of it, or the element it already is, with its texts and
+// attributes set where they differ. No value is parsed as HTML, so none can become markup.
+const rowsOn = new WeakMap() // by element: what was last set on it
+// Elements where a change of text or attribute means more than the change, or where the parser treats text its own way.
 const APART = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'TEXTAREA', 'PRE', 'SELECT', 'DETAILS', 'DIALOG', 'IFRAME', 'NOSCRIPT'])
 // Where the parser moves text elsewhere unless it is blank.
 const TIGHT = new Set(['TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'COLGROUP'])
+// Stands for the n-th value while the browser parses a shape.
+const HOLE = /\uE000(\d+)\uE001/
 
-// A row's HTML as its shape and its texts and values, still escaped, or null when it goes the old way.
-let last = null // the shape of the row before, which the next one most often has too
-function cut(html) {
-  let shape = last,
-    vals = shape && read(shape, html)
-  if (!vals) {
-    const parts = html.split(SLOT)
-    vals = []
-    let around = parts[0]
-    for (let i = 1; i < parts.length; i += 2) {
-      const c = parts[i]
-      vals.push(c.slice(c[0] === '=' ? 2 : 1, -1))
-      around += `\0${c[0]}${c.at(-1)}${parts[i + 1]}`
-    }
-    shape = shapes.get(around)
-    if (shape === undefined) {
-      // Raw HTML can make every row its own shape.
-      if (shapes.size >= 500) shapes.clear()
-      shapes.set(around, (shape = compile(parts, vals)))
-    }
-    if (shape) last = shape
-  }
-  return shape && shape.tight.every(i => !vals[i] || layout(vals[i])) ? { shape, vals } : null
+// A row's HTML, to the byte as the app drew it.
+const ESCAPED = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+const whole = ({ shape: { parts }, vals }) =>
+  vals.reduce((html, v, i) => html + v.replace(/[&<>"']/g, c => ESCAPED[c]) + parts[i + 1], parts[0])
+
+// A text or attribute of a row: its fixed pieces with the values between.
+function compose({ pieces, ix }, vals) {
+  let s = pieces[0]
+  for (let i = 0; i < ix.length; i++) s += vals[ix[i]] + pieces[i + 1]
+  return s
 }
 
-// The texts and values of `html` if it has the shape, without taking it apart piece by piece: what stands around them
-// is compared where it should be, and each ends at the first quote or `<`.
-function read({ around, ends }, html) {
-  if (!html.startsWith(around[0])) return null
-  const vals = []
-  let at = around[0].length
-  for (let i = 0; i < ends.length; i++) {
-    const end = html.indexOf(ends[i], at)
-    if (end < 0 || !html.startsWith(around[i + 1], end)) return null
-    vals.push(html.slice(at, end))
-    at = end + around[i + 1].length
-  }
-  return at === html.length ? vals : null
-}
-
-// What `read` looks for, from the parts a split gave.
-function marks(parts) {
-  const around = [parts[0]],
-    ends = []
-  for (let i = 1; i < parts.length; i += 2) {
-    const attr = parts[i][0] === '=',
-      end = parts[i].at(-1)
-    around[around.length - 1] += attr ? `=${end}` : '>'
-    ends.push(end)
-    around.push(end + parts[i + 1])
-  }
-  return { around, ends }
-}
-
-// Asks the browser's parser where each text and value of a shape ends up. Anything but a whole text or attribute of
-// one element with a key, and no keys or lists inside it, is left to the old way.
-function compile(parts, vals) {
-  // A value without quotes can't be told from what stands around it.
-  if (parts.some((part, i) => !(i % 2) && UNQUOTED.test(part))) return null
-  let html = parts[0]
-  for (let i = 1; i < parts.length; i += 2)
-    html += `${parts[i][0]}${parts[i][0] === '=' ? parts[i].at(-1) : ''}${HOLE}${i >> 1}${parts[i].at(-1)}${parts[i + 1]}`
+// Asks the browser's parser where each value of a shape ends up. Anything but a text or attribute of an element in one
+// element with a key, with no keys or lists inside it, is left to be parsed row by row: null.
+function compile({ parts }, vals) {
+  // A `&` or a carriage return just before a value could make one thing of the two.
+  if (parts.some((p, i) => /[\uE000\uE001]/.test(p) || (i < vals.length && /\r$|&#?[a-z0-9]*$/i.test(p)))) return null
   const t = document.createElement('template')
-  t.innerHTML = html
+  t.innerHTML = parts.reduce((html, part, i) => `${html}\uE000${i - 1}\uE001${part}`)
   const top = [...t.content.childNodes].filter(n => !blank(n)),
     proto = top[0]
   if (top.length !== 1 || proto.nodeType !== 1) return null
   const els = [],
-    slots = [],
-    tight = []
+    slots = []
   let found = 0
+  // Whether `s` has values in it; if so, `to` is where they go.
   const slot = (s, to) => {
-    const i = s[0] === HOLE ? Number(s.slice(1)) : -1
-    if (!(i >= 0 && i < vals.length) || slots[i]) return false
-    slots[i] = to
-    found++
+    const split = s.split(HOLE)
+    if (split.length < 2) return false
+    const ix = split.filter((_, i) => i % 2).map(Number)
+    found += ix.length
+    slots.push({ ...to, pieces: split.filter((_, i) => !(i % 2)), ix })
     return true
   }
   // `up` is the parent's number, and `at` which of its elements this is.
@@ -745,30 +720,40 @@ function compile(parts, vals) {
     const tag = e.nodeName.toUpperCase()
     if (APART.has(tag) || tag.includes('-') || e.hasAttribute('contenteditable') || (up >= 0 && e.hasAttribute('data-v-key'))) return false
     const el = els.length,
-      plain = []
+      plain = [],
+      fixed = new Map(), // texts by the number of elements before them
+      holes = new Set() // and where a text has values
     // Where its element is found from: the one before it in the same parent, or else the parent.
     const before = at ? els.findLastIndex(x => x.up === up) : -1
-    els.push({ tag: e.nodeName, up, at, before, plain, count: e.attributes.length, kids: e.children.length })
-    for (const { name, value } of [...e.attributes]) if (!slot(value, { el, name })) plain.push([name, value])
-    let k = 0 // elements before a text
-    for (const c of e.childNodes) {
+    els.push({ tag: e.nodeName, up, at, before, plain, fixed, holes, count: e.attributes.length, kids: e.children.length })
+    for (const { name, value } of [...e.attributes]) {
+      if (name.includes('\uE000')) return false
+      if (!slot(value, { el, name })) plain.push([name, value])
+    }
+    let k = 0
+    for (const c of [...e.childNodes]) {
       if (c.nodeType === 1) {
         if (!walk(c, el, k++)) return false
-      } else if (c.nodeType !== 3 || !slot(c.data, { el, k })) return false
-      else if (TIGHT.has(tag)) tight.push(Number(c.data.slice(1)))
+      } else if (c.nodeType !== 3) return false
+      else if (slot(c.data, { el, k })) {
+        if (TIGHT.has(tag)) return false
+        holes.add(k)
+      } else if (blank(c)) c.remove()
+      else fixed.set(k, c.data)
     }
     return true
   }
+  // A value that ended up anywhere else, as in a comment or a tag's name, isn't found.
   if (!walk(proto, -1, 0) || found !== vals.length) return null
-  const key = slots.findIndex(s => s.el === 0 && s.name === 'data-v-key')
-  if (key < 0) return null
+  const key = slots.find(s => s.el === 0 && s.name === 'data-v-key')
+  if (!key) return null
   const shape = {
-    ...marks(parts),
     // A copy made in the page's own document is filled faster, but there a picture would start to load.
-    proto: proto.querySelector('img, video, audio, source, track, object, embed, image, input[type=image]') ? proto : document.importNode(proto, true),
+    proto: proto.querySelector('img, video, audio, source, track, object, embed, image, input[type=image]')
+      ? proto
+      : document.importNode(proto, true),
     els,
     slots,
-    tight,
     key,
     vals,
     focus: elements(els, proto).findIndex(e => e.hasAttribute('autofocus')),
@@ -777,6 +762,8 @@ function compile(parts, vals) {
   put(shape, elements(els, shape.proto), vals, null)
   return shape
 }
+// The compiled form of a row's shape, or null.
+const compiled = ({ shape, vals }) => (shape.made === undefined ? (shape.made = compile(shape, vals)) : shape.made)
 
 // The elements of a row, in the shape's order.
 function elements(els, row) {
@@ -788,52 +775,41 @@ function elements(els, row) {
   return found
 }
 
-// The same, for an element that may be of another shape, as after it was patched the old way: null if it is.
+// The same, for an element that may not be of this shape, as one of the server's or one patched from HTML: null if not.
 function fitting({ els, slots }, row) {
   const found = []
-  for (const [i, { tag, up, at, plain, count, kids }] of els.entries()) {
+  for (const [i, { tag, up, at, plain, fixed, holes, count, kids }] of els.entries()) {
     const e = i ? found[up].children[at] : row
     if (e.nodeName !== tag || e.attributes.length !== count || e.children.length !== kids) return null
     if (plain.some(([name, value]) => e.getAttribute(name) !== value)) return null
-    for (let c = e.firstChild, text = false; c; text = c.nodeType === 3, c = c.nextSibling)
-      if (c.nodeType !== 1 && (c.nodeType !== 3 || text)) return null
+    let k = 0,
+      same = 0
+    for (let c = e.firstChild, text = false; c; text = c.nodeType === 3, c = c.nextSibling) {
+      if (c.nodeType === 1) k++
+      else if (c.nodeType !== 3 || text) return null
+      else if (holes.has(k)) continue
+      else if (fixed.get(k) !== c.data) return null
+      else same++
+    }
+    if (same !== fixed.size) return null
     found.push(e)
   }
   return slots.every(s => !s.name || found[s.el].hasAttribute(s.name)) ? found : null
 }
 
-// What the parser would make of an escaped text or value. Those the templates write are undone here, which is much
-// quicker; any other goes to the parser.
-const scratch = document.createElement('template')
-const AS_IS = /^[^&\r\0]*$/,
-  OTHER = /[\r\0]|&(?!(?:amp|lt|gt|quot|#39|#x27);)/,
-  ENTITY = /&(amp|lt|gt|quot|#39|#x27);/g,
-  MEANT = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'" }
-function unescaped(s) {
-  if (AS_IS.test(s)) return s
-  if (OTHER.test(s)) return null
-  // A message's attribute has nothing but quotes, so that alone is tried first.
-  const quoted = s.replaceAll('&quot;', '"')
-  if (!quoted.includes('&')) return quoted
-  return s.replace(ENTITY, (_, name) => MEANT[name])
-}
-const textOf = s => unescaped(s) ?? ((scratch.innerHTML = s), scratch.content.textContent)
-const valueOf = s => unescaped(s) ?? ((scratch.innerHTML = `<p a="${s.replaceAll('"', '&quot;')}">`), scratch.content.firstChild.getAttribute('a'))
-
-// Sets the texts and values that differ from `was`, or with none from what the elements have.
+// Sets the texts and attributes that differ from `was`, or with none from what the elements have.
 function put({ slots }, found, vals, was) {
-  for (let i = 0; i < slots.length; i++) {
-    if (was && was[i] === vals[i]) continue
-    const { el, name, k } = slots[i],
-      e = found[el]
+  for (const slot of slots) {
+    if (was && slot.ix.every(i => was[i] === vals[i])) continue
+    const { el, name, k } = slot,
+      e = found[el],
+      value = compose(slot, vals)
     if (name) {
-      const value = valueOf(vals[i])
       // What differs from last time differs on the element too.
       if (was || e.getAttribute(name) !== value) e.setAttribute(name, value)
       continue
     }
-    const value = textOf(vals[i]),
-      next = k ? e.children[k - 1].nextSibling : e.firstChild,
+    const next = k ? e.children[k - 1].nextSibling : e.firstChild,
       have = next?.nodeType === 3 ? next : null
     // As `strip` leaves a new element: no text where there would be only layout.
     if (!value || layout(value)) have?.remove()
@@ -842,30 +818,30 @@ function put({ slots }, found, vals, was) {
   }
 }
 
-// A new element for a row.
-function make({ shape, vals }) {
-  const row = shape.proto.cloneNode(true),
-    found = elements(shape.els, row)
-  put(shape, found, vals, shape.vals)
-  rowsOn.set(row, { shape, vals, found })
+// A new element for a row whose shape is compiled.
+function make({ shape: { made }, vals }) {
+  const row = made.proto.cloneNode(true),
+    found = elements(made.els, row)
+  put(made, found, vals, made.vals)
+  rowsOn.set(row, { made, vals, found })
   // A slider holds its value within the limits it has at the time, and those were set one by one.
-  for (const i of shape.inputs) sync(found[i], found[i])
-  if (shape.focus >= 0) fresh = found[shape.focus]
+  for (const i of made.inputs) sync(found[i], found[i])
+  if (made.focus >= 0) fresh = found[made.focus]
   return row
 }
 
 // Brings the element of a row up to date, and answers whether it could without the row's HTML.
-function update(row, { shape, vals }) {
+function update(row, { shape: { made }, vals }) {
   let on = rowsOn.get(row)
-  if (on?.shape === shape) put(shape, on.found, vals, on.vals)
+  if (on?.made === made) put(made, on.found, vals, on.vals)
   else {
-    const found = fitting(shape, row)
+    const found = fitting(made, row)
     if (!found) return false
-    put(shape, found, vals, null)
-    rowsOn.set(row, (on = { shape, vals, found }))
+    put(made, found, vals, null)
+    rowsOn.set(row, (on = { made, vals, found }))
   }
   on.vals = vals
-  for (const i of shape.inputs) sync(on.found[i], on.found[i])
+  for (const i of made.inputs) sync(on.found[i], on.found[i])
   return true
 }
 
@@ -876,8 +852,8 @@ const parse = html => {
 }
 
 // The app's notes on its lists, as `page.blood` writes them: `vein:2` starts list 2, and `vein=5,3` stands for three
-// of its rows, from the sixth as they are on the page. `vein*4` is from `lift`: the fifth row drawn.
-const note = n => n.nodeType === 8 && /^vein[:=*]/.test(n.data)
+// of its rows, from the sixth as they are on the page. `vein@4` is the fifth row the app sent as values.
+const note = n => n.nodeType === 8 && /^vein[:=@]/.test(n.data)
 const numbers = n => n.data.slice(5).split(',').map(Number)
 
 // moveBefore keeps focus and running animations; older browsers get insertBefore.
@@ -931,26 +907,29 @@ function children(from, to) {
     if (k !== null) now?.push(have)
     node(have, want)
   }
-  // A row the app drew.
-  const row = html => {
-    const r = cut(html)
-    if (!r) return parse(html).forEach(one)
-    const k = valueOf(r.vals[r.shape.key])
+  // A row the app sent as values.
+  const row = r => {
+    const made = compiled(r)
+    if (!made) return parse(whole(r)).forEach(one)
+    const k = compose(made.key, r.vals)
     // Most often the row is where it is wanted, and the rest needn't be looked through.
     let have = at && keyOf(at) === k ? at : null
     if (have) keyed?.delete(k)
     else have = take(k)
-    if (!have || have.nodeName !== r.shape.proto.nodeName) return add(make(r), k)
+    if (!have || have.nodeName !== made.proto.nodeName) return add(make(r), k)
     at = settle(from, have, at)
     now?.push(have)
-    if (!update(have, r)) node(have, parse(html)[0])
+    if (!update(have, r)) node(have, parse(whole(r))[0])
   }
   for (let want = to.firstChild, next; want; want = next) {
     next = want.nextSibling
     if (blank(want)) continue
     if (!note(want)) one(want)
-    else if (want.data[4] === '*') row(drawn[want.data.slice(5)])
-    else {
+    else if (want.data[4] === '@') {
+      // Only raw HTML that looks like a note names a row there isn't.
+      const r = drawn[want.data.slice(5)]
+      if (r) row(r)
+    } else {
       const [first, count] = numbers(want)
       if (count === undefined) {
         list = first
@@ -981,23 +960,22 @@ function children(from, to) {
   }
 }
 
-// Readies new elements: takes out layout and notes, makes the rows the app drew, and records the lists in them.
+// Readies new elements: takes out layout and notes, makes the rows sent as values, and records the lists in them.
 function strip(n, pre = n.nodeName === 'PRE') {
   if (n.nodeName === 'TEXTAREA') return // here a line break is content, and in all of a `pre`
   let now = null
   for (let c = n.firstChild, next; c; c = next) {
     next = c.nextSibling
     if (note(c)) {
-      if (c.data[4] === '*') {
-        const html = drawn[c.data.slice(5)],
-          r = cut(html)
-        if (r) {
+      if (c.data[4] === '@') {
+        const r = drawn[c.data.slice(5)]
+        if (r && compiled(r)) {
           const el = make(r)
           c.replaceWith(el)
           now?.push(el)
           continue
         }
-        const nodes = parse(html)
+        const nodes = r ? parse(whole(r)) : []
         c.replaceWith(...nodes)
         next = nodes[0] ?? next
         continue

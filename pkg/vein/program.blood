@@ -101,6 +101,7 @@ priv const SENDING: u32 = 16
 priv const PART: u32 = 17
 priv const PART_SEND: u32 = 18
 priv const KEEP: u32 = 19
+priv const ROWS: u32 = 20
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -109,6 +110,8 @@ priv const MISFIT: u64 = 1
 
 pub fn run<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>(op: u32, handle: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 {
     if op == OPEN {
+        // Any `a` asks for every row as HTML, as `rows.mjs` does to have something to compare with.
+        if a.is_empty() { record_rows() }
         return std.hot.box_new<App<S>>(App<S> { model: Program.start<S>(), page: Page { live: true } })
     }
     if op == SAVES {
@@ -130,6 +133,11 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             if !app.page.end() && next == app.html { return 0 }
             app.html = move next
             return app.html.len() + 1
+        }
+        // The values of the rows the last `HTML` left out, or 0 when it left none.
+        ROWS => {
+            app.text = app.page.take_rows()
+            return app.text.len()
         }
         CALLS => {
             if app.calls.is_empty() { return 0 }

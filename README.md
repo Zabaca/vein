@@ -70,17 +70,19 @@ impl vein.Row for Line {
 
 A row equal to one drawn last time isn't drawn, parsed or compared with the page again. A row can only draw from its own fields, so it can't go stale.
 
-A row that did change isn't parsed as HTML either, as long as it is an ordinary template. The browser learns once where its texts and attribute values are. A new row is then a copy of that, and on a row that is there only what differs is set, as text or as an attribute's value. Nothing has to be written for this, and nested templates are fine.
+A row that did change isn't parsed as HTML either, as long as it is an ordinary template. In the browser a template also keeps its fixed text and its values apart, and `each` sends the fixed text of a shape of row once, and after that only values. A new row is then a copy of that shape, and on a row that is there only what differs is set, as text or as an attribute's value. While it draws a row there, the template escapes text and plain attributes (`class`, `id`, `title`, `value`, `data-…`, `aria-…` and the like) itself, to the byte as `html` does, and asks `html` about every other attribute, every address among them. A shape is sent only after a row of it has come out the same as `html` draws it. Nothing has to be written for this, and nested templates are fine.
 
-Some rows go the old way, parsed and compared with what is on the page. It looks the same, only slower:
+Some rows go the old way, as HTML that is parsed and compared with what is on the page. It looks the same, only slower:
 
-- **For that change only:** a row where a condition just added or removed an element or an attribute, such as `html.flag`.
+- **For that time only:** the first row of a shape not met before, a row where a condition just added or removed an element or an attribute (such as `html.flag`), and a row with a value that holds a NUL or a carriage return, or an address that `html` refuses, such as a `javascript:` one.
 - **Always:** a row that isn't one element with a `vein.key`, or has inside it
   - a keyed list;
   - a `textarea`, `select`, `pre`, `details`, `dialog`, `iframe`, `script`, `style`, `template`, `noscript`, `contenteditable` or custom element;
-  - a comment, as raw HTML may bring;
-  - an attribute value without quotes (`data-n=${n}`);
+  - a comment, as raw HTML may bring, a `title` element, or a tag written in capitals;
+  - a value in an attribute without quotes (`data-n=${n}`);
+  - a value in a `svg` or `math` element's attribute that isn't a plain one, or an `html.Attr` or HTML from a hole inside one;
   - text written straight into a table or a table row, outside its cells.
+- **Always:** a row whose HTML isn't all from `vein` templates in a way that repeats, such as `html"..."` or `html.Html.concat` with something of the row's own in it.
 - **Always, with the rest of the page:** the rows of a list straight inside an `svg`, `math` or `table` element. In a `tbody` they go the new way.
 
 The todo example with 1,000 rows, against the same app in React 19, in milliseconds (`bun run test` measures it):

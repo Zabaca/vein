@@ -23,7 +23,22 @@ pub struct Page {
     priv lists: Vec<Drawn> = []
     /// Whether a list changed since the last draw. The HTML alone can't tell: its notes are about the page before.
     priv changed: bool = false
+    /// The shapes of rows the bridge knows, by the number it knows each by.
+    priv shapes: Vec<str> = []
+    /// Shapes met once: one is sent when it is met again, so that rows which each have their own never are.
+    priv seen: Vec<str> = []
+    /// Where the oldest of each is, once they are full.
+    priv oldest_shape: u64 = 0
+    priv last_shape: u64 = 0
+    priv oldest_seen: u64 = 0
+    /// The rows of this draw that are sent as their values, for the bridge: fields with a NUL after each. A row is its
+    /// shape's number and its values; `+`, a number, a count and one more texts than that say what a shape is.
+    priv out: str = ""
+    priv sent: u64 = 0
 }
+
+/// How many shapes are remembered; the oldest gives way to a new one.
+priv const SHAPES: u64 = 200
 
 struct Drawn {
     name: str
@@ -35,8 +50,7 @@ struct Drawn {
 }
 
 // The notes, which `bridge.js` reads: `<!--vein:2-->` starts list 2, and `<!--vein=5,3-->` stands for three rows
-// of it, from the sixth as they were after the last draw. A row that is drawn comes between `<!--vein+-->` and
-// `<!--vein.-->`, for the bridge to set what changed in it without parsing it.
+// of it, from the sixth as they were after the last draw. `<!--vein@4-->` is the fifth row sent as its values.
 
 /// Draws `rows` in order. `name` tells this list from the page's others, and is used once in a draw.
 pub fn Page.each<K: Row + std.Eq + std.Hash + std.Storable>(mut page: Page, name: str, move rows: Vec<K>) -> html.Html {
@@ -55,6 +69,7 @@ pub fn Page.each<K: Row + std.Eq + std.Hash + std.Storable>(mut page: Page, name
         } else { assert false }
     }
     out.push("<!--vein:$at-->")
+    let log = recorder()
 
     let most = if old.len() < rows.len() { old.len() } else { rows.len() }
     let head = 0u64
@@ -84,9 +99,25 @@ pub fn Page.each<K: Row + std.Eq + std.Hash + std.Storable>(mut page: Page, name
         first = from
         count = if from < old.len() { 1 } else { 0 }
         if count == 0 {
-            out.push("<!--vein+-->")
-            out.push(html.Html.as_str(Row.draw(rows[i])))
-            out.push("<!--vein.-->")
+            let sent = false
+            if parts(rows[i], log) is .Some(p) {
+                if page.shape(p.shape) is .Some(id) {
+                    page.send(id, p.vals)
+                    sent = true
+                } else {
+                    // A shape the bridge doesn't know is held against what `html` writes before it is sent.
+                    let row = Row.draw(rows[i])
+                    if (if p.html == html.Html.as_str(row) { page.learn(p.shape) } else { Option<u64>.None }) is .Some(id) {
+                        page.send(id, p.vals)
+                        sent = true
+                    } else {
+                        out.push(html.Html.as_str(row))
+                    }
+                }
+            } else {
+                out.push(html.Html.as_str(Row.draw(rows[i])))
+            }
+            if sent { out.push("<!--vein@${page.sent - 1}-->") }
         }
     }
     if count > 0 { out.push("<!--vein=$first,$count-->") }
@@ -103,9 +134,60 @@ pub fn Page.each<K: Row + std.Eq + std.Hash + std.Storable>(mut page: Page, name
     html.Html.raw_trusted(move out)
 }
 
+/// The number of a shape the bridge knows.
+fn Page.shape(mut page: Page, shape: str) -> Option<u64> {
+    // Most often that of the row before.
+    if page.last_shape < page.shapes.len() && page.shapes[page.last_shape] == shape { return .Some(page.last_shape) }
+    for i in 0..page.shapes.len() { if page.shapes[i] == shape { return .Some(i) } }
+    .None
+}
+
+/// Tells the bridge a shape, and answers its number, if the shape has been met before.
+fn Page.learn(mut page: Page, shape: str) -> Option<u64> {
+    let met = false
+    for other in page.seen { if other == shape { met = true; break } }
+    if !met {
+        if page.seen.len() < SHAPES {
+            page.seen.push(shape.clone())
+        } else {
+            page.seen[page.oldest_seen] = shape.clone()
+            page.oldest_seen = (page.oldest_seen + 1) % SHAPES
+        }
+        return .None
+    }
+    let id = page.shapes.len()
+    if id < SHAPES {
+        page.shapes.push(shape.clone())
+    } else {
+        id = page.oldest_shape
+        page.shapes[id] = shape.clone()
+        page.oldest_shape = (id + 1) % SHAPES
+    }
+    let holes = 0u64
+    let bytes: [u8] = shape
+    for c in bytes { if c == 0 { holes += 1 } }
+    page.out.push("+\0$id\0$holes\0")
+    page.out.push(shape)
+    page.out.push("\0")
+    .Some(id)
+}
+
+/// Sends a row as its values.
+fn Page.send(mut page: Page, id: u64, vals: str) {
+    page.last_shape = id
+    page.out.push("$id\0")
+    page.out.push(vals)
+    page.sent += 1
+}
+
+/// What the bridge needs to make the rows of the last draw that were sent as values.
+fn Page.take_rows(mut page: Page) -> str { std.mem.take(mut page.out) }
+
 /// Gets ready for a draw; `whole` when the bridge has lost track and needs every row again.
 fn Page.begin(mut page: Page, whole: bool) {
     page.changed = whole
+    page.out = ""
+    page.sent = 0
     for i in 0..page.lists.len() {
         page.lists[i].used = false
         if whole { page.lists[i].gone = true }
