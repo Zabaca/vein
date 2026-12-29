@@ -61,8 +61,8 @@ writeFileSync(join(still, 'start.js'), start.replace(", live: '/_vein/live'", ''
 
 async function check(...args) {
   const p = Bun.spawn(['bun', ...args], { cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe' })
-  // One that hangs says how far it came. Dev mode gets longer: it starts with a build of its own.
-  const limit = args[0] === 'dev.mjs' ? 900_000 : 300_000
+  // One that hangs says how far it came. Those of dev mode and a new app get longer: they build for themselves.
+  const limit = ['dev.mjs', 'new.mjs'].includes(args[0]) ? 900_000 : 300_000
   const stop = setTimeout(() => (console.error(args.join(' ') + ' took too long'), p.kill()), limit)
   const text = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text())
   console.log(`\n${args.join(' ')}\n${text.trim()}`)
@@ -93,6 +93,6 @@ const turn = async () => {
 }
 await Promise.all(Array.from({ length: availableParallelism() }, turn))
 // Alone, so nothing else competes for the processor.
-for (const a of [['app.mjs', 'bench'], ['dev.mjs']]) if (await check(...a)) failed++
+for (const a of [['app.mjs', 'bench'], ['dev.mjs'], ['new.mjs']]) if (!skip.includes(a[0]) && (await check(...a))) failed++
 console.log(failed ? `\n${failed} checks failed` : '\nall checks passed')
 process.exit(failed ? 1 : 0)

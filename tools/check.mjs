@@ -18,7 +18,7 @@ const scripts = files.filter(f => /\.(js|mjs|jsx)$/.test(f))
 for (const f of scripts) {
   try {
     const loader = f.endsWith('.jsx') ? 'jsx' : 'js'
-    for (const { path } of new Bun.Transpiler({ loader }).scanImports(read(f)))
+    for (const { path } of new Bun.Transpiler({ loader }).scanImports(read(f).replace(/^#!.*/, '')))
       // The bridge is copied beside an app's own start.js when it is built.
       if (path.startsWith('.') && path !== './bridge.js' && !existsSync(join(root, dirname(f), path)))
         bad.push(`${f}: imports ${path}, which isn't there`)
@@ -40,6 +40,8 @@ for (const member of JSON.parse(workspace.match(/members:\s*(\[[^\]]*\])/)[1]))
 
 // Blood is held to one version, named in several places.
 const version = workspace.match(/toolchain:\s*"([^"]+)"/)[1]
+const template = read('tools/template/workspace.blood').match(/toolchain:\s*"([^"]+)"/)?.[1]
+if (template !== version) bad.push(`tools/template/workspace.blood: names Blood ${template}, but workspace.blood holds it to ${version}`)
 for (const f of ['.github/workflows/check.yml', 'CLAUDE.md', 'README.md']) {
   const named = [...read(f).matchAll(/(?:Blood |blood-|releases\/(?:tag|download)\/v)(\d+\.\d+\.\d+)/g)].map(m => m[1])
   if (!named.length) bad.push(`${f}: doesn't name the Blood version`)

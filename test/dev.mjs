@@ -30,7 +30,7 @@ const edit = (f, a, b) => {
   secs = t => ((performance.now() - t) / 1000).toFixed(1) + ' s',
   // A build after an edit takes longer where the halves take turns, and on GitHub's shared machines.
   wait = short || process.env.CI ? 60000 : 20000
-const dev = Bun.spawn(['bun', 'tools/dev.mjs', 'todo', 'todoserver', String(PORT), 'dev.db', 'examples/web'], {
+const dev = Bun.spawn(['bun', 'tools/vein.mjs', 'dev', 'todo', 'todoserver', 'examples/web', '--port', String(PORT)], {
   cwd: W,
   stdout: Bun.file(out + '/dev.log'),
   stderr: 'inherit',

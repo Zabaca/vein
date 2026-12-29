@@ -1,0 +1,32 @@
+namespace app
+
+@derive(std.Json, vein.Msg)
+pub enum Msg { Up }
+
+@derive(vein.Model)
+pub struct Model {
+    count: u64 = 0
+}
+
+impl vein.Program<Msg, vein.NoReply> for Model {
+    fn start() -> Self { Model {} }
+    fn title(m: Self) -> str { "{{name}}" }
+    fn draw(m: Self, mut page: vein.Page) -> html.Html {
+        vein"""
+        <h1>Hello from {{name}}</h1>
+        <button @click=${Msg.Up}>Pressed ${"${m.count}"} times</button>
+        """
+    }
+    fn on(mut m: Self, move msg: Msg, mut ev: vein.Event) {
+        match msg {
+            .Up => m.count += 1
+        }
+    }
+    fn reply(mut m: Self, move r: vein.NoReply) {}
+    fn failed(mut m: Self, msg: Msg, value: str) {}
+}
+
+@export("vein")
+pub fn run(op: u32, handle: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 { vein.run<Model, Msg, vein.NoReply>(op, handle, a, b, mut out) }
+
+pub fn root() {}

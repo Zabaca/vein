@@ -2,10 +2,13 @@
   "name": "vein",
   "private": true,
   "type": "module",
+  "bin": {
+    "vein": "tools/vein.mjs"
+  },
   "scripts": {
-    "dev": "bun tools/dev.mjs todo todoserver 3000 dev.db examples/web",
-    "chat": "bun tools/dev.mjs chat chatserver 3001 chat.db examples/chatweb",
-    "build": "bun tools/build.mjs",
+    "dev": "bun tools/vein.mjs dev todo todoserver examples/web",
+    "chat": "bun tools/vein.mjs dev chat chatserver examples/chatweb --port 3001 --db chat.db",
+    "build": "bun tools/vein.mjs build todo todoserver examples/web",
     "test": "bun test/run.mjs"
   },
   "devDependencies": {

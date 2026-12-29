@@ -1,0 +1,12 @@
+/// The page: it runs on the server for the first view, then in the browser as WebAssembly.
+Package {
+    name: "app"
+    src: "."
+    entry: "app.root"
+    caps: []
+    deps: [
+        Dep { name: "html", source: .Blood }
+        Dep { name: "vein", source: .Git { url: "{{repo}}", rev: "{{commit}}", path: "pkg/vein" } }
+    ]
+    ffi: Ffi { symbols: ["vein"] }
+}

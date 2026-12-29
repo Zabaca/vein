@@ -5,10 +5,14 @@
 import { totalmem } from 'os'
 import { resolve } from 'path'
 
+/** Vein's own folder. An app's is another, unless it is one of the examples here. */
 export const root = resolve(import.meta.dir, '..')
 const sdk = process.env.WASI_SDK
-const wasmTools = sdk ? { BLOOD_CC: `${sdk}/bin/clang`, BLOOD_WASM_LD: `${sdk}/bin/wasm-ld` } : {}
+export const cc = sdk ? `${sdk}/bin/clang` : (process.env.BLOOD_CC ?? 'clang')
+export const wasmLd = sdk ? `${sdk}/bin/wasm-ld` : process.env.BLOOD_WASM_LD
+const wasmTools = sdk ? { BLOOD_CC: cc, BLOOD_WASM_LD: wasmLd } : {}
 
+// `cwd` is the app's folder: the compiler works there, and paths it is given start there.
 export async function blood(args, { cwd = root, env = {} } = {}) {
   const p = Bun.spawn([process.env.BLOOD ?? 'blood', ...args], { cwd, env: { ...process.env, ...env }, stdout: 'pipe', stderr: 'pipe' })
   const [a, b] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])

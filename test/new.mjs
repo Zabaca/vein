@@ -1,0 +1,160 @@
+// An app of its own, outside this repository: made with `vein new`, built, opened, changed under `vein dev`, and
+// refused when it names another Vein. Vein is installed from a Git repository made of the files here, the way
+// `bunx github:...` installs it, and everything is deleted afterwards. It builds what it needs itself.
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { dirname, join } from 'path'
+import { chromium } from 'playwright'
+import { command, root, short } from '../tools/blood.mjs'
+import { out } from './lib.mjs'
+
+const tmp = mkdtempSync(join(tmpdir(), 'vein-new-')),
+  vein = join(tmp, 'vein'),
+  home = join(tmp, 'empty'),
+  app = join(home, 'my-app'),
+  PORT = 47813,
+  DEV = 47814,
+  // The Blood packages of a repository on this disk are taken only when asked for.
+  env = { ...process.env, VEIN_REPO: `file://${vein}`, BLOOD_PKG_ALLOW_LOCAL: '1' }
+mkdirSync(out, { recursive: true })
+mkdirSync(home, { recursive: true })
+
+let bad = 0
+const ok = (n, c, x = '') => {
+  if (!c) bad++
+  console.log(c ? 'ok  ' : 'FAIL', n, c ? '' : x)
+}
+async function run(args, cwd, more = {}) {
+  const p = Bun.spawn(args, { cwd, env: { ...env, ...more }, stdout: 'pipe', stderr: 'pipe' })
+  const text = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text())
+  return { code: await p.exited, text }
+}
+const must = async (args, cwd) => {
+  const r = await run(args, cwd)
+  if (r.code) throw Error(`${args.join(' ')}\n${r.text}`)
+  return r.text
+}
+const reachable = async url => {
+  for (let i = 0; i < 200; i++)
+    try {
+      return await fetch(url)
+    } catch {
+      await Bun.sleep(50)
+    }
+  throw Error('nothing answers at ' + url)
+}
+
+const started = []
+let b
+try {
+  // Vein as it is here, committed or not.
+  const listed = await must(['git', 'ls-files', '-co', '--exclude-standard'], root)
+  for (const f of listed.split('\n').filter(f => f && existsSync(join(root, f)))) {
+    mkdirSync(dirname(join(vein, f)), { recursive: true })
+    cpSync(join(root, f), join(vein, f))
+  }
+  const git = (...args) => must(['git', '-c', 'user.name=check', '-c', 'user.email=check@localhost', ...args], vein)
+  await git('init', '-q')
+  await git('add', '-A')
+  await git('commit', '-q', '-m', 'Vein')
+  const commit = (await git('rev-parse', 'HEAD')).trim()
+
+  // As `bunx github:...` does it: installed on its own, and run from an empty folder. (Bun's bunx takes a GitHub address
+  // but not one on this disk.)
+  const tool = join(tmp, 'tool')
+  mkdirSync(tool)
+  writeFileSync(join(tool, 'package.json'), '{"private":true}')
+  await must(['bun', 'add', `git+file://${vein}#${commit}`], tool)
+  await must([join(tool, 'node_modules/.bin/vein'), 'new', 'my-app'], home)
+  ok(
+    'vein new: the page, the server and Vein are named at one commit',
+    readFileSync(join(app, 'package.json'), 'utf8').includes(`#${commit}`) &&
+      ['app', 'server'].every(p => readFileSync(join(app, p, 'package.blood'), 'utf8').includes(`rev: "${commit}"`)),
+  )
+  await must(['bun', 'install'], app)
+
+  const none = await run(['bun', 'run', 'build'], app, { BLOOD: join(tmp, 'no-blood'), BLOOD_CC: '/bin/false', WASI_SDK: '' })
+  ok(
+    'without its compilers it says what is missing and how to get it, and builds nothing',
+    none.code !== 0 &&
+      /No Blood compiler[^]*releases\/tag/.test(none.text) &&
+      /No C compiler[^]*wasi-sdk/.test(none.text) &&
+      !existsSync(join(app, 'dist')),
+    none.text,
+  )
+
+  // A file of the app's own by the same name doesn't stand in for Vein's.
+  writeFileSync(join(app, 'web/bridge.js'), 'throw Error("not Vein\'s")\n')
+  await must(['bun', 'run', 'build'], app)
+  ok(
+    'vein build: Vein’s own browser file is in dist/',
+    readFileSync(join(app, 'dist/files/bridge.js'), 'utf8') === readFileSync(join(root, 'web/bridge.js'), 'utf8'),
+  )
+  started.push(
+    Bun.spawn([...command(join(app, 'dist/server')), String(PORT), 'dist/app.db', 'dist/files'], {
+      cwd: app,
+      stdout: 'ignore',
+      stderr: 'inherit',
+    }),
+  )
+  await reachable(`http://127.0.0.1:${PORT}/`)
+  b = await chromium.launch()
+  const p = await b.newPage({ viewport: { width: 640, height: 360 } }),
+    errs = [],
+    // The first build of both halves takes minutes on a small machine, one after an edit some seconds.
+    wait = short || process.env.CI ? 120_000 : 40_000
+  p.setDefaultTimeout(wait)
+  p.on('pageerror', e => errs.push(e.message))
+  await p.goto(`http://127.0.0.1:${PORT}/`)
+  await p.waitForFunction('window.ready')
+  await p.click('button')
+  await p.click('button')
+  ok(
+    'the built app opens, and its button works in the browser',
+    (await p.textContent('button')) === 'Pressed 2 times',
+    await p.textContent('button'),
+  )
+  await p.screenshot({ path: join(out, 'new-built.png') })
+
+  started.push(
+    Bun.spawn(['bun', 'run', 'dev', '--port', String(DEV)], { cwd: app, env, stdout: Bun.file(join(out, 'new.log')), stderr: 'inherit' }),
+  )
+  await reachable(`http://127.0.0.1:${DEV}/`)
+  await p.goto(`http://127.0.0.1:${DEV}/`)
+  await p.waitForFunction('window.ready', null, { timeout: 600_000 })
+  const page = join(app, 'app/app.blood'),
+    source = readFileSync(page, 'utf8')
+  writeFileSync(page, source.replace('Hello from my-app', 'Changed while running'))
+  await p.waitForSelector('text=Changed while running')
+  await p.waitForFunction('window.ready')
+  ok('vein dev: a saved change to the page shows', true)
+  await p.screenshot({ path: join(out, 'new-changed.png') })
+  writeFileSync(page, source.replace('Hello from my-app', '${m.nope}'))
+  await p.locator('#vein-dev-error').waitFor()
+  ok('a mistake is shown and the last working version stays', (await p.textContent('h1')) === 'Changed while running')
+  await p.screenshot({ path: join(out, 'new-mistake.png') })
+  ok('no page errors', !errs.length, errs)
+
+  const other = '0'.repeat(40),
+    manifest = join(app, 'server/package.blood')
+  writeFileSync(manifest, readFileSync(manifest, 'utf8').replaceAll(commit, other))
+  for (const script of ['build', 'dev']) {
+    const r = await run(['bun', 'run', script, ...(script === 'dev' ? ['--port', String(DEV + 1)] : [])], app)
+    ok(
+      `vein ${script}: an app that names another Vein is refused`,
+      r.code !== 0 && r.text.includes('Two versions of Vein') && r.text.includes(other.slice(0, 12)),
+      r.text,
+    )
+  }
+} catch (e) {
+  bad++
+  console.log('FAIL', e.message)
+} finally {
+  await b?.close()
+  for (const p of started) p.kill()
+  await Promise.all(started.map(p => p.exited))
+  await Bun.sleep(1200)
+  rmSync(tmp, { recursive: true, force: true })
+}
+console.log(bad ? bad + ' FAILED' : 'all passed')
+process.exit(bad ? 1 : 0)

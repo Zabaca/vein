@@ -1,0 +1,13 @@
+/// The server: draws the page and serves what the browser loads.
+Package {
+    name: "server"
+    src: "."
+    entry: "server.main"
+    deps: [
+        Dep { name: "app" }
+        Dep { name: "vein", source: .Git { url: "{{repo}}", rev: "{{commit}}", path: "pkg/vein" } }
+        Dep { name: "vein.server", source: .Git { url: "{{repo}}", rev: "{{commit}}", path: "pkg/vein/server" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "html", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

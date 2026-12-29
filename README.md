@@ -202,15 +202,37 @@ Vein doesn't do HTTPS itself. Put a proxy or a host that does in front, and have
 
 ## Run it
 
-You need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), [Bun](https://bun.sh), and a C compiler that can target WebAssembly. Apple's can't, so on a Mac unpack [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and set `WASI_SDK` to its folder.
+You need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), [Bun](https://bun.sh), Git, and a C compiler that can target WebAssembly. On Linux your distribution's clang with lld is enough (`sudo apt install clang lld`). Apple's can't, so on a Mac unpack [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) and set `WASI_SDK` to its folder. The `vein` command says which of these is missing.
+
+### An app of your own
+
+```sh
+bunx github:Zabaca/vein new my-app
+cd my-app
+bun install
+bun run dev
+```
+
+Then open http://127.0.0.1:3000. You have a page in `app/`, its server in `server/`, and its styles and start script in `web/`. No clone of Vein is needed.
+
+| Command | What it does |
+|---|---|
+| `bun run dev` (`vein dev`) | Runs the app and rebuilds it as you edit. `--port` and `--db` change the port (3000) and the database file (`dev.db`) |
+| `bun run build` (`vein build`) | Writes the server, the page's WebAssembly and the browser's files into `dist/`, then prints how to run it |
+
+Dev mode shows a change when you save the file: styles in place, code after a build that takes a few seconds. A mistake appears at the bottom of the page while the last working version keeps running.
+
+The app names Vein at one commit, in `package.json` for the command and in each `package.blood` for the Blood packages. To move to a newer Vein, change the commit in all of them and run `bun install`. If the command and the packages differ, the command stops and says so. `bridge.js`, the browser's half of Vein, is always the command's own: a file of that name in `web/` is not used.
+
+An app laid out otherwise names its parts: `vein dev PAGE SERVER WEB` and `vein build PAGE SERVER WEB`, with the two package names and the folder of browser files.
+
+### This repository
 
 ```sh
 bun install
 blood pkg fetch
 bun run dev
 ```
-
-Then open http://127.0.0.1:3000. Dev mode shows a change when you save the file: styles in place, code after a build that takes a few seconds. A mistake appears at the bottom of the page while the last working version keeps running.
 
 | Command | What it does |
 |---|---|
@@ -234,7 +256,7 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 | `examples/counter` | The smallest app, browser only; `test/counter.mjs` shows the page that loads it |
 | `examples/todo`, `examples/todoserver` | Pages, SQLite, drag to reorder, server functions |
 | `examples/chat`, `examples/chatserver` | Accounts, channels, direct messages and threads, for people and agents, each hearing only what concerns them |
-| `tools` | Dev mode and the build |
+| `tools` | The `vein` command, and in `tools/template` the app `vein new` makes |
 | `test` | Browser checks, and the same app in React to compare timings |
 
 ## Limits

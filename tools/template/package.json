@@ -1,0 +1,12 @@
+{
+  "name": "{{name}}",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vein dev",
+    "build": "vein build"
+  },
+  "devDependencies": {
+    "vein": "{{pin}}"
+  }
+}

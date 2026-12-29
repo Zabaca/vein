@@ -1,145 +1,147 @@
-// Dev mode: save a file and the browser shows it.
-//   bun tools/dev.mjs <app package> <server package> <port> <database> <web folder>
-// It stands in front of the app's server on <port>. After a save it builds both halves, starts the new server next to
+// `vein dev`: save a file and the browser shows it.
+// It stands in front of the app's server on its port. After a save it builds both halves, starts the new server next to
 // the old one, and switches over once that answers, so a mistake leaves the last working version up.
 import { watch, mkdirSync, rmSync, copyFileSync, readdirSync } from 'fs'
-import { basename, dirname, join, resolve } from 'path'
+import { basename, dirname, join } from 'path'
+import { members, packages, samePin, Stop } from './app.mjs'
 import { command, halves, native, root, wasm as browser } from './blood.mjs'
 
-const [app, server, port, database, web] = process.argv.slice(2)
-if (!web) {
-  console.error('usage: bun tools/dev.mjs APP SERVER PORT DATABASE WEB')
-  process.exit(2)
-}
-const out = join(root, 'dev-out'),
-  dbDir = dirname(resolve(database))
-rmSync(out, { recursive: true, force: true })
-mkdirSync(out)
-// The server's own folder of browser files. It stays empty, since they are answered here, and is not where the database is.
-const none = join(out, 'none')
-mkdirSync(none)
+// `app` is the app's folder, `web` its folder of browser files, `page` and `server` the names of its two packages.
+export function dev({ app, page, server, web, port, database }) {
+  const out = join(app, 'dev-out'),
+    dbDir = dirname(database),
+    own = join(root, 'web')
+  rmSync(out, { recursive: true, force: true })
+  mkdirSync(out)
+  // The server's own folder of browser files. It stays empty, since they are answered here, and is not where the database is.
+  const none = join(out, 'none')
+  mkdirSync(none)
 
-const session = Date.now().toString(36)
-let build = 0,
-  css = 0,
-  error = null,
-  current = null,
-  wasm = null,
-  marks = ''
-const pages = new Set(),
-  servers = new Set(),
-  said = new TextEncoder()
-const state = () => said.encode(`data: ${JSON.stringify({ build: session + build, css, error })}\n\n`)
-const tell = () => {
-  for (const p of pages)
-    try {
-      p.enqueue(state())
-    } catch {
-      pages.delete(p)
-    }
-}
-
-const digest = async f => Bun.hash(await Bun.file(f).arrayBuffer()).toString(36)
-const freePort = () => {
-  const s = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() }),
-    n = s.port
-  s.stop(true)
-  return n
-}
-
-async function start(file) {
-  const n = freePort()
-  const p = Bun.spawn([...command(file), String(n), basename(database), none], { cwd: dbDir, stdout: 'ignore', stderr: 'pipe' })
-  servers.add(p)
-  p.exited.then(() => servers.delete(p))
-  let text = ''
-  ;(async () => {
-    for await (const c of p.stderr) text = (text + new TextDecoder().decode(c)).slice(-4000)
-  })()
-  for (let i = 0; i < 200 && p.exitCode === null && !p.signalCode; i++) {
-    try {
-      await fetch(`http://127.0.0.1:${n}/_vein/ready`)
-      return { p, url: `http://127.0.0.1:${n}` }
-    } catch {
-      await Bun.sleep(25)
-    }
+  const session = Date.now().toString(36)
+  let build = 0,
+    css = 0,
+    error = null,
+    current = null,
+    wasm = null,
+    marks = ''
+  const pages = new Set(),
+    servers = new Set(),
+    said = new TextEncoder()
+  const state = () => said.encode(`data: ${JSON.stringify({ build: session + build, css, error })}\n\n`)
+  const tell = () => {
+    for (const p of pages)
+      try {
+        p.enqueue(state())
+      } catch {
+        pages.delete(p)
+      }
   }
-  p.kill()
-  await Bun.sleep(20)
-  throw Error('The new server did not start.\n' + text)
-}
 
-async function make() {
-  const from = performance.now(),
-    flags = ['--dev']
-  const [w, s] = await halves(
-    () => browser(app, 'dev-out/app.wasm', { flags }),
-    () => native(server, 'dev-out/server', { flags }),
-  )
-  const built = performance.now(),
-    took = () => ((performance.now() - from) / 1000).toFixed(1) + ' s'
-  if (w.code || s.code) {
-    // A mistake in shared code breaks both the same way.
-    error = [...new Set([w.code && w.text, s.code && s.text].filter(Boolean))].join('\n\n') || 'The build failed without saying why.'
-    console.log(`\n${error}\n`)
-    return tell()
+  const digest = async f => Bun.hash(await Bun.file(f).arrayBuffer()).toString(36)
+  const freePort = () => {
+    const s = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() }),
+      n = s.port
+    s.stop(true)
+    return n
   }
-  const now = (await digest(join(out, 'app.wasm'))) + (await digest(join(out, 'server')))
-  if (now !== marks) {
-    // A name of its own: macOS refuses to run a program whose file was overwritten while it ran.
-    const name = `server-${build + 1}`
-    copyFileSync(join(out, 'server'), join(out, name))
-    let next
-    try {
-      next = await start(join(out, name))
-    } catch (e) {
-      error = e.message
+
+  async function start(file) {
+    const n = freePort()
+    const p = Bun.spawn([...command(file), String(n), basename(database), none], { cwd: dbDir, stdout: 'ignore', stderr: 'pipe' })
+    servers.add(p)
+    p.exited.then(() => servers.delete(p))
+    let text = ''
+    ;(async () => {
+      for await (const c of p.stderr) text = (text + new TextDecoder().decode(c)).slice(-4000)
+    })()
+    for (let i = 0; i < 200 && p.exitCode === null && !p.signalCode; i++) {
+      try {
+        await fetch(`http://127.0.0.1:${n}/_vein/ready`)
+        return { p, url: `http://127.0.0.1:${n}` }
+      } catch {
+        await Bun.sleep(25)
+      }
+    }
+    p.kill()
+    await Bun.sleep(20)
+    throw Error('The new server did not start.\n' + text)
+  }
+
+  async function make() {
+    const from = performance.now(),
+      flags = ['--dev']
+    // A change to a package.blood can change what is needed, and which Vein is named.
+    samePin(app)
+    await packages(app)
+    const [w, s] = await halves(
+      () => browser(page, join(out, 'app.wasm'), { cwd: app, flags }),
+      () => native(server, join(out, 'server'), { cwd: app, flags }),
+    )
+    const built = performance.now(),
+      took = () => ((performance.now() - from) / 1000).toFixed(1) + ' s'
+    if (w.code || s.code) {
+      // A mistake in shared code breaks both the same way.
+      error = [...new Set([w.code && w.text, s.code && s.text].filter(Boolean))].join('\n\n') || 'The build failed without saying why.'
       console.log(`\n${error}\n`)
       return tell()
     }
-    const old = current
-    wasm = await Bun.file(join(out, 'app.wasm')).arrayBuffer()
-    current = next
-    marks = now
-    build++
-    // Requests the old one is still answering get to finish.
-    if (old) setTimeout(() => old.p.kill(), 1000)
-    for (const f of readdirSync(out)) if (/^server-/.test(f) && Number(f.slice(7)) < build - 1) rmSync(join(out, f))
-  }
-  error = null
-  console.log(`ready in ${took()} (${((built - from) / 1000).toFixed(1)} s of it building)`)
-  tell()
-}
-let making = false,
-  again = false
-async function remake() {
-  if (making) {
-    again = true
-    return
-  }
-  making = true
-  do {
-    again = false
-    try {
-      await make()
-    } catch (e) {
-      error = String(e?.stack ?? e)
-      console.log(error)
-      tell()
+    const now = (await digest(join(out, 'app.wasm'))) + (await digest(join(out, 'server')))
+    if (now !== marks) {
+      // A name of its own: macOS refuses to run a program whose file was overwritten while it ran.
+      const name = `server-${build + 1}`
+      rmSync(join(out, name), { force: true })
+      copyFileSync(join(out, 'server'), join(out, name))
+      let next
+      try {
+        next = await start(join(out, name))
+      } catch (e) {
+        error = e.message
+        console.log(`\n${error}\n`)
+        return tell()
+      }
+      const old = current
+      wasm = await Bun.file(join(out, 'app.wasm')).arrayBuffer()
+      current = next
+      marks = now
+      build++
+      // Requests the old one is still answering get to finish.
+      if (old) setTimeout(() => old.p.kill(), 1000)
+      for (const f of readdirSync(out)) if (/^server-/.test(f) && Number(f.slice(7)) < build - 1) rmSync(join(out, f))
     }
-  } while (again)
-  making = false
-}
-const soon = (ms, go) => {
-  let t
-  return () => {
-    clearTimeout(t)
-    t = setTimeout(go, ms)
+    error = null
+    console.log(`ready in ${took()} (${((built - from) / 1000).toFixed(1)} s of it building)`)
+    tell()
   }
-}
+  let making = false,
+    again = false
+  async function remake() {
+    if (making) {
+      again = true
+      return
+    }
+    making = true
+    do {
+      again = false
+      try {
+        await make()
+      } catch (e) {
+        error = e instanceof Stop ? e.message : String(e?.stack ?? e)
+        console.log(error)
+        tell()
+      }
+    } while (again)
+    making = false
+  }
+  const soon = (ms, go) => {
+    let t
+    return () => {
+      clearTimeout(t)
+      t = setTimeout(go, ms)
+    }
+  }
 
-// In the page: says what went wrong, or shows the new version, with half-typed text put back.
-const client = `{
+  // In the page: says what went wrong, or shows the new version, with half-typed text put back.
+  const client = `{
 const mine = document.currentScript.dataset, key = 'vein-dev', fields = () => [...document.querySelectorAll('input, textarea')]
 const id = f => f.name || f.getAttribute('aria-label') || f.placeholder
 try {
@@ -163,117 +165,121 @@ new EventSource('/_dev/events').onmessage = e => {
   box.textContent = s.error ?? ''
   if (s.error) document.body.append(box); else box.remove()
 }}`
-const tag = () => `<script src="/_dev/client.js" data-build="${session + build}" data-css="${css}"></script>`
-const plain = { 'cache-control': 'no-store' }
+  const tag = () => `<script src="/_dev/client.js" data-build="${session + build}" data-css="${css}"></script>`
+  const plain = { 'cache-control': 'no-store' }
 
-Bun.serve({
-  port: Number(port),
-  hostname: '127.0.0.1',
-  idleTimeout: 0,
-  // A program's socket goes on to the server. When a new version takes over, both ends close and the program connects again.
-  websocket: {
+  Bun.serve({
+    port,
+    hostname: '127.0.0.1',
     idleTimeout: 0,
-    open(ws) {
-      const { up, early } = ws.data
-      up.onmessage = e => ws.send(e.data)
-      up.onclose = e => ws.close(e.code === 1006 ? 1012 : e.code, e.reason)
-      for (const text of early) ws.send(text)
-      if (up.readyState > 1) ws.close(1012)
+    // A program's socket goes on to the server. When a new version takes over, both ends close and the program connects again.
+    websocket: {
+      idleTimeout: 0,
+      open(ws) {
+        const { up, early } = ws.data
+        up.onmessage = e => ws.send(e.data)
+        up.onclose = e => ws.close(e.code === 1006 ? 1012 : e.code, e.reason)
+        for (const text of early) ws.send(text)
+        if (up.readyState > 1) ws.close(1012)
+      },
+      message: (ws, text) => ws.data.up.send(text),
+      close: ws => ws.data.up.close(),
     },
-    message: (ws, text) => ws.data.up.send(text),
-    close: ws => ws.data.up.close(),
-  },
-  async fetch(req, self) {
-    // Another site can point its own name at this machine, and would then count as this one.
-    if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.get('host') ?? '')) return new Response(null, { status: 421 })
-    const url = new URL(req.url)
-    if (url.pathname === '/_dev/client.js') return new Response(client, { headers: { ...plain, 'content-type': 'text/javascript' } })
-    if (url.pathname === '/_dev/events') {
-      let mine
+    async fetch(req, self) {
+      // Another site can point its own name at this machine, and would then count as this one.
+      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.get('host') ?? '')) return new Response(null, { status: 421 })
+      const url = new URL(req.url)
+      if (url.pathname === '/_dev/client.js') return new Response(client, { headers: { ...plain, 'content-type': 'text/javascript' } })
+      if (url.pathname === '/_dev/events') {
+        let mine
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              mine = c
+              pages.add(c)
+              c.enqueue(state())
+            },
+            cancel() {
+              pages.delete(mine)
+            },
+          }),
+          { headers: { ...plain, 'content-type': 'text/event-stream' } },
+        )
+      }
+      const file = url.pathname.match(/^\/_vein\/files\/([\w.-]+)$/)?.[1]
+      if (file === `${page}.wasm` && wasm) return new Response(wasm, { headers: { ...plain, 'content-type': 'application/wasm' } })
+      if (file)
+        // Vein's own copy comes first, so an app's file of the same name doesn't stand in for it.
+        for (const f of [join(own, file), ...(web ? [join(web, file)] : [])])
+          if (await Bun.file(f).exists()) return new Response(Bun.file(f), { headers: plain })
+      const wait = () =>
+        new Response(
+          `<!doctype html><meta charset="utf-8"><title>Building</title><body style="font:16px system-ui;padding:48px">Building the first version…${tag()}`,
+          { status: 503, headers: { ...plain, 'content-type': 'text/html' } },
+        )
+      if (!current) return wait()
+      if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+        const headers = {}
+        for (const h of ['host', 'origin', 'cookie', 'authorization']) if (req.headers.has(h)) headers[h] = req.headers.get(h)
+        const up = new WebSocket(current.url.replace('http', 'ws') + url.pathname + url.search, { headers }),
+          early = []
+        up.onmessage = e => early.push(e.data)
+        const open = await new Promise(done => {
+          up.onopen = () => done(true)
+          up.onerror = up.onclose = () => done(false)
+        })
+        if (!open || req.signal.aborted) up.close()
+        if (!open) return new Response('The app refused this socket.', { status: 401 })
+        if (self.upgrade(req, { data: { up, early } })) return undefined
+        up.close()
+        return new Response(null, { status: 400 })
+      }
+      const body = req.body ? await req.arrayBuffer() : undefined
+      let r
+      try {
+        r = await fetch(current.url + url.pathname + url.search, {
+          method: req.method,
+          headers: req.headers,
+          body,
+          redirect: 'manual',
+          signal: req.signal,
+        })
+      } catch {
+        return new Response("The app's server stopped answering.", { status: 502 })
+      }
+      if (!r.headers.get('content-type')?.startsWith('text/html')) return new Response(r.body, { status: r.status, headers: r.headers })
+      const headers = new Headers(r.headers)
+      headers.delete('content-length')
       return new Response(
-        new ReadableStream({
-          start(c) {
-            mine = c
-            pages.add(c)
-            c.enqueue(state())
-          },
-          cancel() {
-            pages.delete(mine)
-          },
-        }),
-        { headers: { ...plain, 'content-type': 'text/event-stream' } },
+        (await r.text()).replace('</body>', () => tag() + '</body>'),
+        { status: r.status, headers },
       )
-    }
-    const file = url.pathname.match(/^\/_vein\/files\/([\w.-]+)$/)?.[1]
-    if (file === `${app}.wasm` && wasm) return new Response(wasm, { headers: { ...plain, 'content-type': 'application/wasm' } })
-    if (file)
-      for (const f of [join(web, file), join(root, 'web', file)])
-        if (await Bun.file(f).exists()) return new Response(Bun.file(f), { headers: plain })
-    const wait = () =>
-      new Response(
-        `<!doctype html><meta charset="utf-8"><title>Building</title><body style="font:16px system-ui;padding:48px">Building the first version…${tag()}`,
-        { status: 503, headers: { ...plain, 'content-type': 'text/html' } },
-      )
-    if (!current) return wait()
-    if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-      const headers = {}
-      for (const h of ['host', 'origin', 'cookie', 'authorization']) if (req.headers.has(h)) headers[h] = req.headers.get(h)
-      const up = new WebSocket(current.url.replace('http', 'ws') + url.pathname + url.search, { headers }),
-        early = []
-      up.onmessage = e => early.push(e.data)
-      const open = await new Promise(done => {
-        up.onopen = () => done(true)
-        up.onerror = up.onclose = () => done(false)
-      })
-      if (!open || req.signal.aborted) up.close()
-      if (!open) return new Response('The app refused this socket.', { status: 401 })
-      if (self.upgrade(req, { data: { up, early } })) return undefined
-      up.close()
-      return new Response(null, { status: 400 })
-    }
-    const body = req.body ? await req.arrayBuffer() : undefined
-    let r
-    try {
-      r = await fetch(current.url + url.pathname + url.search, {
-        method: req.method,
-        headers: req.headers,
-        body,
-        redirect: 'manual',
-        signal: req.signal,
-      })
-    } catch {
-      return new Response("The app's server stopped answering.", { status: 502 })
-    }
-    if (!r.headers.get('content-type')?.startsWith('text/html')) return new Response(r.body, { status: r.status, headers: r.headers })
-    const headers = new Headers(r.headers)
-    headers.delete('content-length')
-    return new Response(
-      (await r.text()).replace('</body>', () => tag() + '</body>'),
-      { status: r.status, headers },
-    )
-  },
-})
-const code = soon(50, remake),
-  look = soon(30, () => {
-    css++
-    tell()
-  }),
-  scripts = soon(30, () => {
-    build++
-    tell()
+    },
   })
-for (const d of ['pkg', 'examples'])
-  watch(join(root, d), { recursive: true }, (_, f) => {
+  const code = soon(50, remake),
+    look = soon(30, () => {
+      css++
+      tell()
+    }),
+    scripts = soon(30, () => {
+      build++
+      tell()
+    })
+  const source = (_, f) => {
     if (/\.blood$/.test(f ?? '')) code()
+  }
+  for (const d of members(app)) watch(d, { recursive: true }, source)
+  // workspace.blood, when no package is there.
+  if (!members(app).includes(app)) watch(app, source)
+  for (const d of web ? [web, own] : [own])
+    watch(d, (_, f) => {
+      if (/\.css$/.test(f ?? '')) look()
+      else if (/\.js$/.test(f ?? '')) scripts()
+    })
+  for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(0))
+  process.on('exit', () => {
+    for (const p of servers) p.kill()
   })
-for (const d of [web, join(root, 'web')])
-  watch(d, (_, f) => {
-    if (/\.css$/.test(f ?? '')) look()
-    else if (/\.js$/.test(f ?? '')) scripts()
-  })
-for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(0))
-process.on('exit', () => {
-  for (const p of servers) p.kill()
-})
-console.log(`http://127.0.0.1:${port}/`)
-remake()
+  console.log(`http://127.0.0.1:${port}/`)
+  remake()
+}
