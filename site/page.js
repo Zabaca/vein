@@ -46,12 +46,18 @@
   const boxes = [...document.querySelectorAll('.mini input')]
   const still = matchMedia('(prefers-reduced-motion: reduce)')
   const coming = new Map()
+  const link = document.querySelector('.link')
+  let dark
   for (const box of boxes)
     box.addEventListener('change', () => {
       const id = box.dataset.item
       clearTimeout(coming.get(id))
       const follow = () => boxes.forEach(other => other.dataset.item === id && (other.checked = box.checked))
-      if (still.matches) follow()
-      else coming.set(id, setTimeout(follow, 350))
+      if (still.matches) return follow()
+      coming.set(id, setTimeout(follow, 350))
+      // The line between the pages lights for a moment.
+      link.classList.add('lit')
+      clearTimeout(dark)
+      dark = setTimeout(() => link.classList.remove('lit'), 700)
     })
 })()
