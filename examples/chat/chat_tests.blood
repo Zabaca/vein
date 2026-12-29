@@ -68,12 +68,33 @@ test "nothing typed is lost when it can't be sent, or when another window types 
     let other = Model { page: m.page.clone(), me: Entry { id: 2, name: "p2" } }
     vein.Program.moved(mut other, m)
     assert shown(other) == ""
+    // Someone else signs in while the page stays open.
+    m.me.id = 2
+    m.draft = ""
+    assert shown(m) == ""
 
     // The first had arrived after all.
     next.posts = [Post { id: 1, who: 1, name: "p1", text: "one", at: 5 }]
     assert shown(next) == "! two"
     typed(mut next, Msg.Draft, "two!")
     assert shown(next) == "two!"
+}
+
+test "a message whose answer was lost comes back only if it didn't arrive" {
+    let m = Model { page: Page.Room { direct: false, id: 1, thread: .None }, me: Entry { id: 1, name: "p1" }, next_id: 6 }
+    typed(mut m, Msg.Send, "ok")
+    typed(mut m, Msg.Send, "ok")
+    // By the time the page hears of it, it has seen newer messages.
+    m.posts = [Post { id: 6, who: 1, name: "p1", text: "ok", at: 5 }]
+    m.next_id = 9
+    vein.Program.failed(mut m, Msg.Send, "ok")
+    assert shown(m) == "! ok"
+    m.posts.push(Post { id: 7, who: 1, name: "p1", text: "ok", at: 5 })
+    assert shown(m) == ""
+    vein.Program.failed(mut m, Msg.Send, "ok")
+    assert shown(m) == ""
+    m.posts = []
+    assert shown(m) == "! ok\nok"
 }
 
 fn p(id: i64, who: i64, at: i64) -> Post { Post { id, who, name: "p$who", text: "t", at } }

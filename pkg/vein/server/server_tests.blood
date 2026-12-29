@@ -130,6 +130,7 @@ test "a change reaches the pages that watch it, and no others" {
                     assert told(calling("/a", "read")) == ""
                     assert told(calling("/a", "leave")) == "a both"
                     assert told(calling("/a", "both")) == "a b both"
+                    assert told(saving("/look", "no")) == "b both"
                     assert told(http.TestReq.get("/look")) == "b both"
                     assert told(http.TestReq.get("/_vein/data").header("x-vein-path", "/look")) == "b both"
                     assert told(http.TestReq.get("/_vein/data").header("x-vein-path", "/look").header("x-vein-by", "page both")) == "b"

@@ -94,35 +94,77 @@ pub struct Post {
 /// A message box as it is in this browser, which goes before the draft the server has: the same person may be typing in
 /// another window.
 struct Box {
+    /// Whose it is: someone else may sign in while the page stays open.
+    who: i64
     /// The address of the room or thread it is for.
     place: str
     /// What is in it, once it was typed in here.
     text: Option<str> = .None
-    lost: Vec<Lost> = []
+    /// The newest messages sent from it, and those whose sending failed.
+    sent: Vec<Sent> = []
+    lost: Vec<Sent> = []
 }
 
-/// A message whose sending failed. It may have arrived all the same, and then it is `after` or later.
-struct Lost { text: str, after: i64 }
+/// A message that was sent. If it arrived, its id is `after` or later, also when no answer came.
+struct Sent { text: str, after: i64 }
 
-fn box_at(m: Model, place: str) -> Box {
-    for b in m.boxes { if b.place == place { return b.clone() } }
-    Box { place: place.clone() }
+/// How many sent messages a box remembers, in case one fails. More than are ever under way at once.
+const REMEMBERED: u64 = 50
+
+fn box_of(m: Model, who: i64, place: str) -> Box {
+    for b in m.boxes { if b.who == who && b.place == place { return b.clone() } }
+    Box { who, place: place.clone() }
 }
 
 fn set_box(mut m: Model, move b: Box) {
-    m.boxes.retain { o => o.place != b.place }
+    m.boxes.retain { o => o.who != b.who || o.place != b.place }
     m.boxes.push(move b)
+}
+
+/// Puts `text` in a box in place of all that was in it.
+fn type_in(mut m: Model, place: str, text: str) {
+    let b = box_of(m, m.me.id, place)
+    b.text = .Some(text.clone())
+    b.lost = []
+    set_box(mut m, move b)
+}
+
+/// Empties a box whose text is on its way, and notes what the server had until then.
+fn send_off(mut m: Model, place: str, text: str) {
+    type_in(mut m, place, "")
+    let b = box_of(m, m.me.id, place)
+    if b.sent.len() >= REMEMBERED { let _ = try b.sent.remove(0) }
+    b.sent.push(Sent { text: text.trim(), after: m.next_id })
+    set_box(mut m, move b)
+}
+
+/// Puts a message that wasn't sent back in the box it came from.
+fn lose(mut m: Model, place: str, text: str) {
+    let text = text.trim()
+    let who = m.me.id
+    for b in m.boxes { if b.place == place { for s in b.sent { if s.text == text { who = b.who } } } }
+    let b = box_of(m, who, place)
+    let last: Option<u64> = .None
+    for i in 0..b.sent.len() { if b.sent[i].text == text { last = .Some(i) } }
+    let after = m.next_id
+    if last is .Some(i) {
+        after = b.sent[i].after
+        let _ = try b.sent.remove(i)
+    }
+    b.lost.push(Sent { text, after })
+    set_box(mut m, move b)
 }
 
 /// What the box shows, and whether some of it is messages that weren't sent. `posts` are those of its room or thread.
 fn boxed(m: Model, place: str, draft: str, posts: Vec<Post>) -> (str, bool) {
-    let b = box_at(m, place)
+    let b = box_of(m, m.me.id, place)
     let parts: Vec<str> = []
-    let from = 0
+    // Each message accounts for one that was sent.
+    let taken: Vec<i64> = []
     for l in b.lost {
         let there: Option<i64> = .None
-        for p in posts { if there is .None && p.who == m.me.id && p.id >= l.after && p.id >= from && p.text == l.text { there = .Some(p.id) } }
-        if there is .Some(id) { from = id + 1 } else { parts.push(l.text.clone()) }
+        for p in posts { if there is .None && p.who == m.me.id && p.id >= l.after && p.text == l.text && !taken.contains(p.id) { there = .Some(p.id) } }
+        if there is .Some(id) { taken.push(id) } else { parts.push(l.text.clone()) }
     }
     let unsent = !parts.is_empty()
     let text = b.text ?? draft
@@ -400,12 +442,6 @@ fn said(m: Model, value: str) -> Option<Post> {
 /// What is left of a draft once `sent` is sent: nothing, unless it was typed in another window.
 pub fn left(draft: str, sent: str) -> str { if sent.starts_with(draft) { "" } else { draft.clone() } }
 
-fn lose(mut m: Model, place: str, text: str) {
-    let b = box_at(m, place)
-    b.lost.push(Lost { text: text.trim(), after: m.next_id })
-    set_box(mut m, move b)
-}
-
 impl vein.Program<Msg, Api.Reply> for Model {
     fn start() -> Model { Model {} }
 
@@ -445,27 +481,27 @@ impl vein.Program<Msg, Api.Reply> for Model {
         match move msg {
             Msg.Draft => {
                 m.draft = ev.value.clone()
-                set_box(mut m, Box { place: base(m.page), text: .Some(ev.value.clone()) })
+                type_in(mut m, base(m.page), ev.value)
             }
             Msg.ReplyDraft => {
                 m.reply_draft = ev.value.clone()
-                set_box(mut m, Box { place: place(m.page), text: .Some(ev.value.clone()) })
+                type_in(mut m, place(m.page), ev.value)
             }
             Msg.Send => {
                 let p = said(m, ev.value) ?? return
+                send_off(mut m, base(m.page), ev.value)
                 m.posts.push(move p)
                 m.next_id += 1
                 m.draft = left(m.draft, ev.value)
-                set_box(mut m, Box { place: base(m.page), text: .Some("") })
             }
             Msg.Reply => {
                 let p = said(m, ev.value) ?? return
                 let Page.Room { thread: .Some(root), .. } = m.page else { return }
+                send_off(mut m, place(m.page), ev.value)
                 for q in mut m.posts { if q.id == root { q.replies += 1 } }
                 m.thread.push(move p)
                 m.next_id += 1
                 m.reply_draft = left(m.reply_draft, ev.value)
-                set_box(mut m, Box { place: place(m.page), text: .Some("") })
             }
             Msg.Name => m.name = ev.value.clone()
             Msg.Password => m.password = ev.value.clone()
@@ -498,8 +534,8 @@ impl vein.Program<Msg, Api.Reply> for Model {
         }
     }
 
-    /// What didn't reach the server is still in its box on the way back, unless someone else signed in meanwhile.
-    fn moved(mut m: Model, was: Model) { if m.me.id == was.me.id { m.boxes = was.boxes.clone() } }
+    /// What didn't reach the server is still in its box on the way back.
+    fn moved(mut m: Model, was: Model) { m.boxes = was.boxes.clone() }
 
     /// The page is back to what the server last confirmed; what wasn't sent goes back in its box.
     fn failed(mut m: Model, msg: Msg, value: str) {

@@ -173,6 +173,7 @@ fn before(req: http.Request, at: str, visit: vein.Visit) -> Vec<str> needs { Bac
     let look = visit.clone()
     look.bare = true
     let _ = try Backend.page(mut look)
+    if !look.changes.is_empty() { Lines.tell(look.changes, by(req)) }
     names(look)
 }
 

@@ -306,6 +306,41 @@ ok(
 )
 await ann.unroute('**/_vein/act')
 
+// the same while the next message is being typed
+await ann.route('**/_vein/act', async r => {
+  if (!r.request().postData().includes('Send')) return r.continue()
+  await r.fetch()
+  await Bun.sleep(300)
+  await r.fulfill({ status: 502, body: '' })
+})
+await say(ann, 'the answer took a while')
+await box(ann).fill('typing on')
+await hears(bob, 'the answer took a while')
+await say(bob, 'got it')
+await hears(ann, 'got it')
+await ann.waitForFunction(() => !document.querySelector('.sending'))
+await ann.waitForTimeout(400)
+ok('nor while the next one is being typed', (await box(ann).inputValue()) === 'typing on', await box(ann).inputValue())
+await ann.unroute('**/_vein/act')
+
+// someone else signs in on the same browser, in another tab
+{
+  const one = await person('Dee')
+  await box(one).fill('for no one else to see')
+  await one.waitForTimeout(200)
+  const two = await one.context().newPage()
+  await two.goto(u + 'c/2')
+  await two.waitForFunction('window.ready')
+  await two.click('text=Sign out')
+  await two.locator('#name').waitFor()
+  await enter(two, 'Eli')
+  await two.locator('aside', { hasText: 'Eli (you)' }).waitFor()
+  await say(bob, 'hello whoever')
+  await one.locator('aside', { hasText: 'Eli (you)' }).waitFor()
+  ok('what one person typed is not shown to the next', (await box(one).inputValue()) === '', await box(one).inputValue())
+  await one.context().close()
+}
+
 // two windows of one person
 const ann2 = await ann.context().newPage()
 ann2.setDefaultTimeout(6000)
