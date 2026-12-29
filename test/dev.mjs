@@ -8,7 +8,7 @@ const W = out + '/dev',
   u = `http://127.0.0.1:${PORT}/`
 rmSync(W, { recursive: true, force: true })
 mkdirSync(W, { recursive: true })
-for (const d of ['pkg', 'examples', 'test/probe', 'web', 'tools', 'workspace.blood', 'package.lock'])
+for (const d of ['pkg', 'examples', 'test/menubox', 'test/probe', 'web', 'tools', 'workspace.blood', 'package.lock'])
   cpSync(root + '/' + d, W + '/' + d, { recursive: true })
 let bad = 0
 const ok = (n, c, x = '') => {
