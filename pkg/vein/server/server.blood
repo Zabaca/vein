@@ -47,6 +47,15 @@ pub service Backend {
     /// Runs every [[Settings.tick_ms]] and answers what has changed meanwhile, by the names that pages watch, `""` for
     /// those that name nothing. For data that something else writes.
     fn tick() -> Vec<str> { [] }
+    /// Lets another program in over a WebSocket at `visit.path`, once [[Settings.sockets]] is on. None refuses it, so ask
+    /// for a key in a header. `visit.watch` names what it hears of. The answer is the app's own note about this program,
+    /// such as the number of the last message it has, and the next two get it back.
+    fn connect(mut visit: vein.Visit) -> Option<str> fails { vein.Failed } { .None }
+    /// What to send a program that has just connected, and again whenever something it watches has changed. Ask here
+    /// too whether it is still welcome: none hangs up.
+    fn news(visit: vein.Visit, mut known: str) -> Option<Vec<str>> fails { vein.Failed } { .Some([]) }
+    /// Takes a message from the program, and answers with what to send back.
+    fn heard(mut visit: vein.Visit, mut known: str, text: str) -> Option<Vec<str>> fails { vein.Failed } { .Some([]) }
     /// The document around every page. An app that writes its own puts in [[head]] and [[app]].
     fn document(visit: vein.Visit, d: Drawn) -> html.Html {
         html"""
@@ -336,6 +345,8 @@ pub struct Settings {
     pub sites: Vec<str> = []
     /// How often to ask the app's `tick` whether anything changed. None is never.
     pub tick_ms: Option<u64> = .None
+    /// Whether other programs may connect over a WebSocket. The app's `connect` decides which.
+    pub sockets: bool = false
 }
 
 /// What is wrong with a [[Settings]].
@@ -388,7 +399,7 @@ fn reached(sites: Vec<str>, host: str) -> Option<str> {
 }
 
 /// The website as Blood's server runs it. `sites` are origins, as [[origin_of]] writes them.
-layer Site(files: str, sites: Vec<str>): http.Exchange needs { Backend, Uploads, Lines, http.SseHub, std.sys.Fs } {
+layer Site(files: str, sites: Vec<str>, sockets: bool): http.Exchange needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/_vein/data", 0)?
         b.add(.Post, "/_vein/act", 1)?
@@ -401,16 +412,27 @@ layer Site(files: str, sites: Vec<str>): http.Exchange needs { Backend, Uploads,
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
-        answer(files, sites, meta.conn_id, req)
+        answer(files, sites, sockets, meta.conn_id, req)
+    }
+
+    fn on_upgrade(meta: http.RequestMeta, flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        if !Sockets.arrive(meta.conn_id, detached.fd(), detached.buffered_view()) { return .Some(move detached) }
+        let _ = (move detached).into_raw()
+        .None
     }
 
     fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) { Lines.close(meta.conn_id) }
 }
 
-/// Asks the app for changes, when it wants to be asked.
-layer Ticks(on: bool): http.Ticker needs { Backend, Lines } {
+/// Asks the app for changes `every` so many milliseconds, when it wants to be asked, and looks after the sockets.
+layer Ticks(every: Option<u64>, sockets: bool): http.Ticker needs { Backend, Lines, Sockets, std.sys.Net } {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
     fn on_tick(now_ms: u64) -> http.TickAction {
-        if on {
+        if sockets { turn(now_ms) }
+        // With sockets the clock runs faster than the app asked for.
+        if every is .Some(ms) && (!sockets || now_ms >= next.load(std.sync.Ordering.Relaxed)) {
+            next.store(now_ms + ms, std.sync.Ordering.Relaxed)
             let changed = Backend.tick()
             if !changed.is_empty() { Lines.tell(changed, "") }
         }
@@ -418,10 +440,11 @@ layer Ticks(on: bool): http.Ticker needs { Backend, Lines } {
     }
 }
 
-fn answer(files: str, sites: Vec<str>, conn: http.ConnId, req: http.Request) -> http.Outcome needs { Backend, Uploads, Lines, http.SseHub, std.sys.Fs } {
+fn answer(files: str, sites: Vec<str>, sockets: bool, conn: http.ConnId, req: http.Request) -> http.Outcome needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs } {
     let .Some(origin) = reached(sites, req.header("host") ?? "") else { return .Reply(http.Response.text(421, "This server doesn't answer to that address. If it should, add it to `sites`.\n")) }
     // Every address outside `/_vein/` is the app's to answer.
     let own = (std.text.from_utf8_slice(req.path()) catch { _ => "" }).starts_with("/_vein/")
+    if sockets && !own && wants_socket(req) { return connect(req, origin, conn) }
     if req.route_id == http.NO_ROUTE && !own { return .Reply(page(req, origin)) }
     if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
     if req.route_id == 4 { return live(req, origin, conn) }
@@ -443,9 +466,13 @@ pub fn serve(settings: Settings) needs { Backend, Uploads, std.sys.Fs, std.sys.N
     let sites: Vec<str> = []
     for s in settings.sites { sites.push(origin_of(s)?) }
     provide { http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None } {
-        provide { Lines.Open } {
-            provide { Site(settings.files, sites), Ticks(settings.tick_ms is .Some(_)) } {
-                http.serve_exchange(port, http.ServeOptions { addr, tick_ms: settings.tick_ms })?
+        provide { Sockets.Kept } {
+            provide { Lines.Open } {
+                provide { Site(settings.files, sites, settings.sockets), Ticks(settings.tick_ms, settings.sockets) } {
+                    let quickest = settings.tick_ms ?? TURN_MS
+                    let tick_ms: Option<u64> = if !settings.sockets { settings.tick_ms } else { .Some(if quickest < TURN_MS { quickest } else { TURN_MS }) }
+                    http.serve_exchange(port, http.ServeOptions { addr, tick_ms })?
+                }
             }
         }
     }

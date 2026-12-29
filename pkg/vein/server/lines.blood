@@ -19,11 +19,11 @@ service Lines {
     fn shown(by: str, at: str) -> Option<Vec<str>>
     /// Notes what it shows now. Not if it is elsewhere: a page fetches the next one before it goes there, and may stay.
     fn shows(by: str, at: str, names: Vec<str>)
-    /// Tells the pages that show any of `names` to look again, except `by`, which knows.
+    /// Tells the pages that show any of `names` to look again, except `by`, which knows, and the sockets that watch them.
     fn tell(names: Vec<str>, by: str)
 }
 
-layer Lines.Open: Lines needs { http.SseHub } {
+layer Lines.Open: Lines needs { http.SseHub, Sockets } {
     let state: std.sync.Mutex<Vec<Line>> = std.sync.Mutex.new(Vec.new<Line>())
 
     fn open(conn: http.ConnId, by: str, at: str, names: Vec<str>) {
@@ -45,6 +45,7 @@ layer Lines.Open: Lines needs { http.SseHub } {
         std.sync.Mutex.with<Vec<Line>, ()>(state, |mut lines: Vec<Line>| { for l in mut lines { if l.by == by && l.at == at { l.names = names.clone() } } })
     }
     fn tell(names: Vec<str>, by: str) {
+        Sockets.tell(names)
         let changed = std.Map.new<str, bool>()
         for n in names { changed.insert(n.clone(), true) }
         let to = std.sync.Mutex.with<Vec<Line>, Vec<http.ConnId>>(state, |mut lines: Vec<Line>| -> Vec<http.ConnId> {

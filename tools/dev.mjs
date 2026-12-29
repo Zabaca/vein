@@ -167,7 +167,20 @@ Bun.serve({
   port: Number(port),
   hostname: '127.0.0.1',
   idleTimeout: 0,
-  async fetch(req) {
+  // A program's socket goes on to the server. When a new version takes over, both ends close and the program connects again.
+  websocket: {
+    idleTimeout: 0,
+    open(ws) {
+      const { up, early } = ws.data
+      up.onmessage = e => ws.send(e.data)
+      up.onclose = e => ws.close(e.code === 1006 ? 1012 : e.code, e.reason)
+      for (const text of early) ws.send(text)
+      if (up.readyState > 1) ws.close(1012)
+    },
+    message: (ws, text) => ws.data.up.send(text),
+    close: ws => ws.data.up.close(),
+  },
+  async fetch(req, self) {
     // Another site can point its own name at this machine, and would then count as this one.
     if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.get('host') ?? '')) return new Response(null, { status: 421 })
     const url = new URL(req.url)
@@ -199,6 +212,19 @@ Bun.serve({
         { status: 503, headers: { ...plain, 'content-type': 'text/html' } },
       )
     if (!current) return wait()
+    if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+      const headers = {}
+      for (const h of ['host', 'origin', 'cookie', 'authorization']) if (req.headers.has(h)) headers[h] = req.headers.get(h)
+      const up = new WebSocket(current.url.replace('http', 'ws') + url.pathname + url.search, { headers }),
+        early = []
+      up.onmessage = e => early.push(e.data)
+      const open = await new Promise(done => {
+        up.onopen = () => done(true)
+        up.onerror = up.onclose = () => done(false)
+      })
+      if (!open) return new Response('The app refused this socket.', { status: 401 })
+      return self.upgrade(req, { data: { up, early } }) ? undefined : new Response(null, { status: 400 })
+    }
     const body = req.body ? await req.arrayBuffer() : undefined
     let r
     try {

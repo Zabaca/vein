@@ -1,0 +1,240 @@
+/// WebSockets for other programs, such as an AI agent that waits for messages. The app lets each in with
+/// [[Backend.connect]], and says what to send it with `news` and `heard`. Blood's server hands a connection over once it is
+/// a WebSocket; [[turn]] looks after it from there, many times a second.
+namespace vein.server
+
+/// How often [[turn]] runs, in milliseconds: a message waits no longer than this.
+const TURN_MS: u64 = 50
+/// The server asks a quiet program whether it is still there, and hangs up when nothing at all has come for this long.
+const ASK_MS: u64 = 25_000
+const GONE_MS: u64 = 70_000
+/// The longest message a program may send, and how much may wait for a slow one before it is dropped.
+const LONGEST: u64 = 65_536
+const WAITING: u64 = 4_194_304
+const MOST_SOCKETS: u64 = 1000
+
+struct Socket {
+    /// The connection's descriptor. This struct owns it, so whoever drops the struct closes it first.
+    fd: i32 = -1
+    conn: http.ConnId
+    visit: vein.Visit
+    /// The app's own note about it, from `connect`.
+    known: str
+    names: Vec<str>
+    /// Something it watches has changed.
+    due: bool = true
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    heard_ms: u64 = 0
+    asked_ms: u64 = 0
+}
+
+/// One whose handshake isn't through yet.
+struct Arriving { conn: http.ConnId, socket: Socket }
+
+struct Open {
+    arriving: Vec<Arriving> = []
+    sockets: Vec<Socket> = []
+    told: Vec<str> = []
+    /// [[turn]] has the sockets.
+    away: bool = false
+}
+
+service Sockets {
+    /// Keeps `socket` until its handshake is through. False when there are too many.
+    fn expect(conn: http.ConnId, move socket: Socket) -> bool
+    /// Its handshake is through. False when nobody expected it.
+    fn arrive(conn: http.ConnId, fd: i32, early: [u8]) -> bool
+    /// Notes a change, for those that watch any of `names`.
+    fn tell(names: Vec<str>)
+    /// Takes out all sockets and what they have been told, to look after them; [[put]] brings them back.
+    fn take() -> (Vec<Socket>, Vec<str>)
+    fn put(move sockets: Vec<Socket>)
+}
+
+layer Sockets.Kept: Sockets {
+    let state: std.sync.Mutex<Open> = std.sync.Mutex.new(Open {})
+
+    fn expect(conn: http.ConnId, move socket: Socket) -> bool {
+        std.sync.Mutex.with<Open, bool>(state, |mut o: Open| -> bool {
+            // A connection that broke off in the middle of its handshake never arrives.
+            o.arriving.retain { a => a.conn != conn }
+            if o.arriving.len() >= 100 { let _ = try o.arriving.remove(0) }
+            if o.sockets.len() >= MOST_SOCKETS { return false }
+            o.arriving.push(Arriving { conn, socket: move socket })
+            true
+        })
+    }
+    fn arrive(conn: http.ConnId, fd: i32, early: [u8]) -> bool {
+        std.sync.Mutex.with<Open, bool>(state, |mut o: Open| -> bool {
+            for i in 0..o.arriving.len() {
+                if o.arriving[i].conn != conn { continue }
+                let a = o.arriving.remove(i) catch { _ => return false }
+                let s = move a.socket
+                s.fd = fd
+                s.got.push_bytes(early)
+                o.sockets.push(move s)
+                return true
+            }
+            false
+        })
+    }
+    fn tell(names: Vec<str>) {
+        std.sync.Mutex.with<Open, ()>(state, |mut o: Open| {
+            if o.away || !o.sockets.is_empty() { for n in names { if !o.told.contains(n) { o.told.push(n.clone()) } } }
+        })
+    }
+    fn take() -> (Vec<Socket>, Vec<str>) {
+        std.sync.Mutex.with<Open, (Vec<Socket>, Vec<str>)>(state, |mut o: Open| -> (Vec<Socket>, Vec<str>) {
+            let sockets = std.mem.replace(mut o.sockets, Vec.new<Socket>())
+            o.away = !sockets.is_empty()
+            (move sockets, std.mem.replace(mut o.told, Vec.new<str>()))
+        })
+    }
+    fn put(move sockets: Vec<Socket>) {
+        std.sync.Mutex.with<Open, ()>(state, |mut o: Open| {
+            o.away = false
+            for s in move sockets { o.sockets.push(move s) }
+        })
+    }
+}
+
+/// Looks after every socket once.
+fn turn(now: u64) needs { Backend, Lines, Sockets, std.sys.Net } {
+    let (sockets, told) = Sockets.take()
+    if sockets.is_empty() { return }
+    let kept: Vec<Socket> = []
+    for s in move sockets {
+        let s = move s
+        if s.look_after(told, now) { kept.push(move s) } else { std.sys.Net.close_quiet(std.os.from_raw(s.fd)) }
+    }
+    Sockets.put(move kept)
+}
+
+/// Reads what came, sends what there is to send, and answers whether to go on.
+fn Socket.look_after(mut s: Socket, told: Vec<str>, now: u64) -> bool needs { Backend, Lines, std.sys.Net } {
+    if s.heard_ms == 0 { s.heard_ms = now; s.asked_ms = now }
+    let going = s.receive(now)
+    while going {
+        match http.ws_decode_frame(s.got.view_of(), LONGEST) {
+            .Incomplete => break
+            .TooLarge { .. } => { s.close(1009); going = false }
+            .Malformed => { s.close(1002); going = false }
+            .Frame { frame, consumed } => {
+                s.got.consume(consumed)
+                going = s.take_in(frame)
+            }
+        }
+    }
+    if going && !s.due { for n in s.names { if told.contains(n) { s.due = true } } }
+    if going && s.due {
+        s.due = false
+        let visit = s.visit.clone()
+        let news = Backend.news(visit, mut s.known) catch {
+            // Tried again at the next turn.
+            _ => { s.due = true; .Some([]) }
+        }
+        going = s.say(news)
+    }
+    if going && now - s.heard_ms > GONE_MS { return false }
+    if going && now - s.asked_ms > ASK_MS {
+        s.asked_ms = now
+        http.ws_encode_frame_into(mut s.out, true, http.WS_OPCODE_PING, "", .None)
+    }
+    s.deliver() && going && s.out.len() <= WAITING
+}
+
+/// One frame from the program. False hangs up.
+fn Socket.take_in(mut s: Socket, frame: http.WsFrame) -> bool needs { Backend, Lines } {
+    // Every frame from a client is masked, or it isn't one that speaks this protocol.
+    if !frame.masked { s.close(1002); return false }
+    if frame.opcode == http.WS_OPCODE_PONG { return true }
+    if frame.opcode == http.WS_OPCODE_PING {
+        http.ws_encode_frame_into(mut s.out, true, http.WS_OPCODE_PONG, frame.payload, .None)
+        return true
+    }
+    if frame.opcode == http.WS_OPCODE_CLOSE { s.close(1000); return false }
+    // Text in one piece is all there is a use for here.
+    if frame.opcode != http.WS_OPCODE_TEXT || !frame.fin { s.close(1003); return false }
+    let text = std.text.from_utf8_slice(frame.payload) catch { _ => return false }
+    let visit = s.visit.clone()
+    let answer = Backend.heard(mut visit, mut s.known, text) catch { _ => { s.close(1011); return false } }
+    if !visit.changes.is_empty() { Lines.tell(visit.changes, "") }
+    s.say(answer)
+}
+
+/// Queues what the app answered, where none means that this program is no longer welcome.
+fn Socket.say(mut s: Socket, texts: Option<Vec<str>>) -> bool {
+    let .Some(texts) = texts else { s.close(1008); return false }
+    for t in texts { http.ws_encode_frame_into(mut s.out, true, http.WS_OPCODE_TEXT, std.bytes.of_str(t), .None) }
+    true
+}
+
+/// Queues the goodbye, with its reason as the protocol numbers them.
+fn Socket.close(mut s: Socket, code: u16) {
+    let why: [u8; 2] = [(code >> 8).to_u8(), (code & 255).to_u8()]
+    http.ws_encode_frame_into(mut s.out, true, http.WS_OPCODE_CLOSE, why, .None)
+}
+
+/// Takes in what has arrived. False when the other end is gone.
+fn Socket.receive(mut s: Socket, now: u64) -> bool needs { std.sys.Net } {
+    // One that never stops sending leaves time for the others.
+    for _ in 0..4 {
+        let line = http.Duplex.from_fd(s.conn, std.os.from_raw(s.fd), std.bytes.Bytes.new())
+        let (line, flow) = (move line).read(mut s.got, 16_384)
+        s.back(move line)
+        match flow {
+            .Moved { .. } => s.heard_ms = now
+            .Blocked => return true
+            _ => return false
+        }
+    }
+    true
+}
+
+/// Sends what is queued, as much as the connection takes. False when the other end is gone.
+fn Socket.deliver(mut s: Socket) -> bool needs { std.sys.Net } {
+    while s.out.len() > 0 {
+        let line = http.Duplex.from_fd(s.conn, std.os.from_raw(s.fd), std.bytes.Bytes.new())
+        let (line, flow) = (move line).write(s.out.view_of())
+        s.back(move line)
+        match flow {
+            .Moved { n } => s.out.consume(n)
+            .Blocked => return true
+            _ => return false
+        }
+    }
+    true
+}
+
+/// Takes the descriptor back from a [[http.Duplex]] it was lent to.
+fn Socket.back(mut s: Socket, move line: http.Duplex) {
+    let (fd, _) = (move line).into_fd()
+    s.fd = std.os.into_raw(move fd)
+}
+
+/// Whether the request asks for a WebSocket.
+fn wants_socket(req: http.Request) -> bool { (req.header("upgrade") ?? "").eq_ignore_ascii_case("websocket") }
+
+/// Lets a program in, when the app does.
+fn connect(req: http.Request, origin: str, conn: http.ConnId) -> http.Outcome needs { Backend, Lines, Sockets } {
+    let key = http.websocket_accept_key(req.header("sec-websocket-key") ?? "")
+    if !(req.method() is .Get) || key.is_empty() { return .Reply(http.Response.status(400)) }
+    if req.header("sec-websocket-version") != .Some("13") { return .Reply(http.Response.status(426).with_header("sec-websocket-version", "13")) }
+    // Only browsers send this, and one on another website would come with this site's cookies.
+    if req.header("origin") is .Some(o) { if o != origin { return .Reply(http.Response.status(403)) } }
+    let path = std.text.from_utf8_slice(req.path()) catch { _ => return .Reply(http.Response.status(400)) }
+    let query = std.text.from_utf8_slice(req.query()) catch { _ => return .Reply(http.Response.status(400)) }
+    let visit = visit_of(req, origin, if query.is_empty() { path.clone() } else { "$path?$query" })
+    let found = Backend.connect(mut visit) catch { _ => return .Reply(http.Response.status(500)) }
+    if !visit.changes.is_empty() { Lines.tell(visit.changes, "") }
+    visit.changes = []
+    let .Some(known) = found else { return .Reply(http.Response.status(401)) }
+    let names = names(visit)
+    if !Sockets.expect(conn, Socket { conn, visit, known, names }) { return .Reply(http.Response.status(503)) }
+    let head = http.ResponseHead.new(101)
+    for (name, value) in [("Connection", "Upgrade"), ("Upgrade", "websocket"), ("Sec-WebSocket-Accept", key.clone())] {
+        head = (move head).with_header(name, value) catch { _ => return .Reply(http.Response.status(500)) }
+    }
+    .Upgrade { head }
+}

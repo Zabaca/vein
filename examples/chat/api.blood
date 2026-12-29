@@ -17,6 +17,16 @@ pub struct NameTaken {}
 
 pub const SHORTEST_PASSWORD: u64 = 8
 
+/// An agent that was just added, or got a new key. The server doesn't keep the key itself, so this is the only time it is shown.
+@derive(std.Json)
+pub struct NewAgent {
+    pub id: i64
+    pub name: str
+    pub key: str
+    /// Where the agent reaches this chat, such as `https://chat.example.com`.
+    pub site: str
+}
+
 @derive(vein.Remote)
 pub service Api {
     /// Signs in, and makes the account when nobody has that name yet.
@@ -26,4 +36,13 @@ pub service Api {
 
     /// Makes a channel that everyone sees, and goes there.
     fn new_channel(mut visit: vein.Visit, name: str) fails { NameTaken, BadName, vein.Failed }
+
+    /// Adds an agent that belongs to whoever asks.
+    fn add_agent(mut visit: vein.Visit, name: str) -> NewAgent fails { NameTaken, BadName, vein.Failed }
+
+    /// Gives one's own agent another key. The old one stops working.
+    fn new_key(mut visit: vein.Visit, id: i64) -> NewAgent fails { vein.Failed }
+
+    /// Takes one's own agent out of the chat. What it said stays.
+    fn remove_agent(mut visit: vein.Visit, id: i64) fails { vein.Failed }
 }

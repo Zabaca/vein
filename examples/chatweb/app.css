@@ -461,6 +461,62 @@ aside .name {
   color: var(--red);
 }
 
+.tag {
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--dim);
+}
+.room header button {
+  font-size: 13px;
+  padding: 3px 10px;
+}
+.cover {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #0006;
+}
+.card {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--bg);
+}
+.card p {
+  margin: 4px 0 12px;
+  color: var(--dim);
+}
+.card textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--side);
+  font:
+    13px/1.5 ui-monospace,
+    monospace;
+  resize: vertical;
+}
+.row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.main {
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--on-red);
+}
+
 /* No pointer to hover with: the way into a thread is always there. */
 @media (hover: none) {
   .start {

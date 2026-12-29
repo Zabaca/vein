@@ -46,7 +46,7 @@ if (!bundle.success) {
 }
 for (const f of ['index.html', 'app.css']) cpSync(join(root, 'examples/web', f), join(page, f))
 for (const f of ['start.js', 'app.css', 'icon.svg']) cpSync(join(root, 'examples/web', f), join(files, f))
-for (const f of ['start.js', 'app.css', 'icon.svg']) cpSync(join(root, 'examples/chatweb', f), join(chat, 'files', f))
+for (const f of ['start.js', 'app.css', 'icon.svg', 'listen.mjs']) cpSync(join(root, 'examples/chatweb', f), join(chat, 'files', f))
 for (const d of [page, files, join(chat, 'files')]) cpSync(join(root, 'web/bridge.js'), join(d, 'bridge.js'))
 cpSync(join(page, 'todo.wasm'), join(files, 'todo.wasm'))
 // The same app without live updates.
@@ -76,6 +76,7 @@ const together = [
   ['pages.mjs'],
   ['live.mjs'],
   ['chat.mjs'],
+  ['agents.mjs'],
   ['files.mjs'],
   ['counter.mjs'],
 ]

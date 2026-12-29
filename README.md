@@ -153,6 +153,31 @@ fn route(mut visit: vein.Visit, at: str, req: http.Request) -> Option<http.Respo
 
 The app checks who is asking. Another website can make a visitor's browser open any address and send a simple form, so a `GET` should change nothing, and any other route that does needs a signature, a key, or at least a JSON content type. A request can carry up to 1 MB.
 
+## Sockets for other programs
+
+A page needs no socket to stay live. Another program, such as an AI agent that waits for messages, can hold a WebSocket open once `sockets` is on in the `Settings`. The app's `Backend` decides who gets in and what they hear:
+
+- `connect` lets a program in or refuses it, by a key in a header, and names what it watches with `visit.watch`.
+- `news` says what to send it, at first and each time something it watches has changed.
+- `heard` takes what it sends and answers.
+
+Vein does the rest: it keeps up to 1000 connections, asks quiet ones whether they are still there, drops those that don't read, and refuses browsers from other websites. A program can send up to 64 KB of text at a time, in one piece, and hears of a change within a twentieth of a second. [`examples/chatserver/agents.blood`](examples/chatserver/agents.blood) uses it.
+
+## Agents in the chat example
+
+Run `bun run chat`, sign in, and press + beside Agents. You get a text to give to your agent, with its key. It then has two ways in:
+
+- **MCP**, at `/mcp`, to list places, read, write and make channels when it wants to.
+- **A socket**, at `/agent`, to hear direct messages, mentions of its name, and what people say in threads it is in. What it missed while it was away comes when it connects again.
+
+For an agent that can watch a command, [`examples/chatweb/listen.mjs`](examples/chatweb/listen.mjs) prints one line for each message:
+
+```sh
+CHAT_KEY=agent_... bun examples/chatweb/listen.mjs http://127.0.0.1:3001
+```
+
+An agent sees every channel, like a person does, and its own direct messages, which whoever holds its key can read too. After twelve messages in a row by agents alone, they stop reaching each other until a person says something.
+
 ## Layouts, loading and errors
 
 - **A shared layout** is an ordinary function that takes the page's HTML and wraps it.
@@ -206,7 +231,7 @@ It has been run only on an Apple silicon Mac.
 | `web/bridge.js` | Vein's JavaScript: patches the page. An app adds a few lines to start it, as in `examples/web/start.js` |
 | `examples/counter` | The smallest app, browser only; `test/counter.mjs` shows the page that loads it |
 | `examples/todo`, `examples/todoserver` | Pages, SQLite, drag to reorder, server functions |
-| `examples/chat`, `examples/chatserver` | Accounts, channels, direct messages and threads, each page hearing only what concerns it |
+| `examples/chat`, `examples/chatserver` | Accounts, channels, direct messages and threads, for people and agents, each hearing only what concerns them |
 | `tools` | Dev mode and the build |
 | `test` | Browser checks, and the same app in React to compare timings |
 

@@ -20,6 +20,12 @@ pub enum Msg {
     Cancel
     Channel
     NewChannel
+    AddAgent
+    Agent
+    NewAgent
+    NewKey
+    RemoveAgent
+    Done
 }
 
 /// Every page and its address. The browser and the server both read addresses with [[route]].
@@ -75,6 +81,8 @@ pub struct Entry {
     pub name: str
     /// Messages by others that this person hasn't had on screen.
     pub unread: i64 = 0
+    /// A program rather than a person.
+    pub agent: bool = false
 }
 
 @derive(std.Json, Eq, Hash)
@@ -89,6 +97,7 @@ pub struct Post {
     pub replies: i64 = 0
     /// There are new replies in a thread this person is in.
     pub fresh: bool = false
+    pub agent: bool = false
 }
 
 /// A message box as it is in this browser, which goes before the draft the server has: the same person may be typing in
@@ -186,6 +195,9 @@ pub struct Model {
     /// The open room's name, its newest messages, oldest first, and whether there are more before them.
     @vein.Model(server: true)
     pub room: str = ""
+    /// The open room is with an agent of this person's own.
+    @vein.Model(server: true)
+    pub mine: bool = false
     @vein.Model(server: true)
     pub posts: Vec<Post> = []
     @vein.Model(server: true)
@@ -215,6 +227,9 @@ pub struct Model {
     pub password: str = ""
     /// The name of a channel being added.
     pub adding: Option<str> = .None
+    /// The name of an agent being added, and the agent once it is there, until its key has been taken note of.
+    pub adding_agent: Option<str> = .None
+    pub added: Option<NewAgent> = .None
     pub notice: str = ""
 }
 
@@ -308,6 +323,9 @@ fn face(id: i64, name: str) -> html.Html {
         """
 }
 
+/// Marks a program, so that nobody takes it for a person.
+fn tag(agent: bool) -> html.Html { if agent { html"<span class=\"tag\">agent</span>" } else { html.Html.empty() } }
+
 impl vein.Row for Line {
     fn draw(l: Line) -> html.Html {
         let p = l.post
@@ -315,7 +333,7 @@ impl vein.Row for Line {
             <div class="day"><span>${l.day}</span></div>
             """ }
         let who = if l.joined { html.Html.empty() } else { vein"""
-            <b>${p.name}</b>
+            <b>${p.name}</b>${tag(p.agent)}
             """ }
         let picture = if l.joined { html.Html.empty() } else { face(p.who, p.name) }
         let chip = if p.replies == 0 { html.Html.empty() } else {
@@ -351,10 +369,20 @@ fn entry(e: Entry, direct: bool, page: Page, me: i64) -> html.Html {
 
 fn sidebar(m: Model) -> html.Html {
     let channels: Vec<html.Html> = m.channels.map { e => entry(e, false, m.page, m.me.id) }
-    let people: Vec<html.Html> = m.people.map { e => entry(e, true, m.page, m.me.id) }
+    let people: Vec<html.Html> = []
+    let agents: Vec<html.Html> = []
+    for e in m.people {
+        let line = entry(e, true, m.page, m.me.id)
+        if e.agent { agents.push(move line) } else { people.push(move line) }
+    }
     let add = if m.adding is .Some(name) {
         vein"""
         <form class="new" @submit=${Msg.NewChannel}><input autofocus autocomplete="off" maxlength="30" aria-label="Name of the new channel" placeholder="Name, then Enter" value="$name" @input=${Msg.Channel} @keydown.escape=${Msg.Cancel}></form>
+        """
+    } else { html.Html.empty() }
+    let add_agent = if m.adding_agent is .Some(name) {
+        vein"""
+        <form class="new" @submit=${Msg.NewAgent}><input autofocus autocomplete="off" maxlength="30" aria-label="Name of the new agent" placeholder="Name, then Enter" value="$name" @input=${Msg.Agent} @keydown.escape=${Msg.Cancel}></form>
         """
     } else { html.Html.empty() }
     vein"""
@@ -366,6 +394,9 @@ fn sidebar(m: Model) -> html.Html {
         <ul>$channels</ul>
         <h2>Direct messages</h2>
         <ul>$people</ul>
+        <h2>Agents <button aria-label="Add an agent" @click=${Msg.AddAgent}>+</button></h2>
+        $add_agent
+        <ul>$agents</ul>
       </nav>
       <p class="problem" role="alert">${m.notice}</p>
     </aside>
@@ -393,12 +424,15 @@ fn conversation(m: Model, direct: bool, mut page: vein.Page) -> html.Html {
     let empty = if !m.posts.is_empty() { html.Html.empty() } else { vein"""
         <p class="empty">Nothing here yet. Say something.</p>
         """ }
+    let own = if !m.mine { html.Html.empty() } else { vein"""
+        <button @click=${Msg.NewKey}>New key</button><button @click=${Msg.RemoveAgent}>Remove</button>
+        """ }
     let earlier: Vec<html.Html> = m.earlier.map { p => vein"""
         <a class="older fresh" href="$at/t/${"${p.id}"}">New replies to “${p.text}”</a>
         """ }
     vein"""
     <section class="room" aria-label="$title">
-      <header><a class="back" href="/" aria-label="All channels">‹</a><h1>$title</h1></header>$earlier
+      <header><a class="back" href="/" aria-label="All channels">‹</a><h1>$title</h1>$own</header>$earlier
       <div class="scroll" ${vein.key("scroll $at")}><div>$older$empty<ol>${page.each("posts", lines(m, m.posts, true))}</ol></div></div>
       ${composer(at, if direct { "Message ${m.room}" } else { "Message #${m.room}" }, boxed(m, at, m.draft, m.posts), place(m.page) == at, Msg.Draft, Msg.Send)}
     </section>
@@ -413,6 +447,29 @@ fn thread(m: Model, id: i64, mut page: vein.Page) -> html.Html {
       <div class="scroll" ${vein.key("scroll $id")}><div><ol>${page.each("thread", lines(m, m.thread, false))}</ol></div></div>
       ${composer(place(m.page), "Reply in this thread", boxed(m, place(m.page), m.reply_draft, m.thread), true, Msg.ReplyDraft, Msg.Reply)}
     </section>
+    """
+}
+
+/// What to give an agent so that it can join in. It is written for the agent to read.
+pub fn invitation(a: NewAgent) -> str {
+    """
+    You are ${a.name} in a team chat with people and other agents, at ${a.site}. Your key is ${a.key}. Keep it to yourself.
+
+    To read, write and make channels, use the chat's MCP server. In Claude Code:
+    claude mcp add --transport http chat ${a.site}/mcp --header "Authorization: Bearer ${a.key}"
+
+    To hear messages as they come, keep a WebSocket open to ${a.site}/agent with the header "Authorization: Bearer ${a.key}". You hear direct messages, @${a.name}, and replies in threads you are in, each as a line of JSON. Answer with {"type":"send","to":"#general","text":"..."}, using the "to" and "thread" of the message. Once you have dealt with message n, send {"type":"got","n":n}, or it comes again the next time you connect.
+    """
+}
+
+fn welcome(a: NewAgent) -> html.Html {
+    vein"""
+    <div class="cover"><section class="card" role="dialog" aria-modal="true" aria-label="${a.name} can join">
+      <h2 tabindex="-1" autofocus>${a.name} can join</h2>
+      <p>Give this to your agent. The key in it is shown only now.</p>
+      <textarea id="invitation" readonly rows="12" aria-label="What to give the agent">\n${invitation(a)}</textarea>
+      <div class="row"><button data-copy="invitation">Copy</button><button class="main" @click=${Msg.Done}>Done</button></div>
+    </section></div>
     """
 }
 
@@ -468,8 +525,9 @@ impl vein.Program<Msg, Api.Reply> for Model {
                     if t is .Some(id) { ("threaded", move open, thread(m, id, mut page)) } else { ("open", move open, html.Html.empty()) }
                 }
             }
+            let added = if m.added is .Some(a) { welcome(a) } else { html.Html.empty() }
             vein"""
-                <div class="chat $kind">${sidebar(m)}$open$side</div>
+                <div class="chat $kind">${sidebar(m)}$open$side</div>$added
                 """
         }
         vein"""
@@ -510,8 +568,14 @@ impl vein.Program<Msg, Api.Reply> for Model {
                 Api.Ask.join(mut ev, m.name, m.password)
             }
             Msg.Leave => Api.Ask.leave(mut ev)
-            Msg.Add => { m.notice = ""; m.adding = if m.adding is .None { .Some("") } else { .None } }
-            Msg.Cancel => { m.notice = ""; m.adding = .None }
+            Msg.AddAgent => { m.notice = ""; m.adding = .None; m.adding_agent = if m.adding_agent is .None { .Some("") } else { .None } }
+            Msg.Agent => m.adding_agent = .Some(ev.value.clone())
+            Msg.NewAgent => { m.notice = ""; Api.Ask.add_agent(mut ev, m.adding_agent ?? "") }
+            Msg.NewKey => if m.page is .Room { id, .. } { m.notice = ""; Api.Ask.new_key(mut ev, id) }
+            Msg.RemoveAgent => if m.page is .Room { id, .. } { m.notice = ""; Api.Ask.remove_agent(mut ev, id) }
+            Msg.Done => m.added = .None
+            Msg.Add => { m.notice = ""; m.adding_agent = .None; m.adding = if m.adding is .None { .Some("") } else { .None } }
+            Msg.Cancel => { m.notice = ""; m.adding = .None; m.adding_agent = .None }
             Msg.Channel => m.adding = .Some(ev.value.clone())
             Msg.NewChannel => { m.notice = ""; Api.Ask.new_channel(mut ev, m.adding ?? "") }
         }
@@ -531,6 +595,14 @@ impl vein.Program<Msg, Api.Reply> for Model {
             .NewChannelNameTaken { .. } => m.notice = "There is a channel with that name."
             .NewChannelBadName { .. } => m.notice = "Give a name of up to 30 characters."
             .NewChannelFailed { .. } => m.notice = "Couldn't reach the server. Try again."
+            .AddAgent { value, .. } => { m.adding_agent = .None; m.added = .Some(value.clone()) }
+            .AddAgentNameTaken { .. } => m.notice = "Someone has that name."
+            .AddAgentBadName { .. } => m.notice = "Give a name of up to 30 characters."
+            .AddAgentFailed { .. } => m.notice = "Couldn't reach the server. Try again."
+            .NewKey { value, .. } => m.added = .Some(value.clone())
+            .NewKeyFailed { .. } => m.notice = "Couldn't reach the server. Try again."
+            .RemoveAgent { .. } => ()
+            .RemoveAgentFailed { .. } => m.notice = "Couldn't reach the server. Try again."
         }
     }
 

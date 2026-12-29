@@ -55,9 +55,9 @@ fn asked(path: str) -> (u16, str) needs { http.Exchange } {
 }
 
 test "an app that writes no document and no problem page gets plain ones" {
-    provide { std.sys.Fs.Empty, Uploads.None, Tiny, http.SseHub.None } {
+    provide { std.sys.Fs.Empty, Uploads.None, Tiny, http.SseHub.None, Sockets.Kept } {
         provide { Lines.Open } {
-            provide { Site("files", []) } {
+            provide { Site("files", [], false) } {
                 let (ok, page) = asked("/")
                 assert ok == 200
                 for part in ["<title>Start &amp; more</title>", "app.css\"><meta name=\"x\"></head>", "<main id=\"app\"><h1>Hi</h1></main>", "[\"\",\"1\"]</script>", "start.js"] { assert page.contains(part) }
@@ -116,9 +116,9 @@ fn line(n: u64) -> http.ConnId { http.ConnId { slot: n.to_u32(), gen: 1 } }
 
 test "a change reaches the pages that watch it, and no others" {
     provide { std.sys.Fs.Empty, Uploads.None, std.sys.Random.Live, Rooms } {
-        provide { http.SseHub.Memory(http.SseHubConfig {}) } {
+        provide { http.SseHub.Memory(http.SseHubConfig {}), Sockets.Kept, std.sys.Net.Live } {
             provide { Lines.Open } {
-                provide { Site("files", []), Ticks(true) } {
+                provide { Site("files", [], false), Ticks(.Some(1000), false) } {
                     Lines.open(line(0), "page a", "/a", ["/a"])
                     Lines.open(line(1), "page b", "/a", ["/b"])
                     Lines.open(line(2), "page any", "/any", [""])
@@ -153,7 +153,7 @@ test "a change reaches the pages that watch it, and no others" {
                     assert told(http.TestReq.post("/hook")) == ""
                     assert Lines.shown("page both", "/x") is .None
                 }
-                provide { Ticks(false) } {
+                provide { Ticks(.None, false) } {
                     let _ = http.Ticker.on_tick(1)
                     assert http.SseHub.drain_pending().is_empty()
                 }
@@ -163,9 +163,9 @@ test "a change reaches the pages that watch it, and no others" {
 }
 
 test "a route answers, redirects, fails, or leaves the address to a page" {
-    provide { std.sys.Fs.Empty, Uploads.None, http.SseHub.None, Rooms } {
+    provide { std.sys.Fs.Empty, Uploads.None, http.SseHub.None, Rooms, Sockets.Kept } {
         provide { Lines.Open } {
-            provide { Site("files", []) } {
+            provide { Site("files", [], false) } {
                 assert http.call_exchange(http.TestReq.post("/hook").host("localhost")).status == 204
                 let r = http.call_exchange(http.TestReq.get("/in").host("localhost"))
                 assert http.call_exchange(http.TestReq.head("/in").host("localhost")).status == 302
