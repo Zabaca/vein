@@ -609,9 +609,16 @@ fn elsewhere() -> http.Response { http.Response.text(421, "This server doesn't a
 
 /// The website as Blood's server runs it. `sites` are origins, as [[origin_of]] writes them.
 layer Site(files: str, sites: Vec<str>, sockets: bool, link: Option<Link>): http.Exchange needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs, std.sys.Net } {
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { routes(mut b)? }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        // Said before any of the app runs: a stop from here on may be what a visitor led to.
+        if asked.load(std.sync.Ordering.Relaxed) == 0 {
+            asked.store(1, std.sync.Ordering.Relaxed)
+            tell_watcher(link, "asked")
+        }
         answer(files, sites, sockets, link, meta.conn_id, req)
     }
 

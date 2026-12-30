@@ -271,6 +271,34 @@ ok(
 )
 srv.kill()
 
+// an app that listens and then stops, before anything is asked of it: here it is killed, each time it has begun to
+// listen. A connection that asks for nothing tells that it has.
+srv = serve(args, { cwd })
+const listens = () =>
+  Bun.connect({ hostname: '127.0.0.1', port: PORT, socket: { data() {} } }).then(
+    s => (s.end(), true),
+    () => false,
+  )
+let kills = 0,
+  last = 0
+for (const end = Date.now() + 20_000; kills < 5 && srv.exitCode === null && Date.now() < end; await Bun.sleep(10)) {
+  const child = app()
+  if (!child || child === last || !(await listens())) continue
+  // Long enough for it to have said that it listens.
+  await Bun.sleep(100)
+  process.kill(child, 'SIGKILL')
+  last = child
+  kills++
+}
+const ended = await Promise.race([srv.exited, Bun.sleep(5000).then(() => 'still running')])
+const last_words = await srv.words()
+ok(
+  'an app that stops before anything is asked of it is given up after three times, and says so',
+  kills === 3 && ended === 101 && last_words.includes('the app stopped 3 times as soon as it was started') && (await gone()),
+  [kills, ended, last_words],
+)
+srv.kill()
+
 // a port that is taken is said at once, and the app is not started over and over for it
 const holder = Bun.listen({ hostname: '127.0.0.1', port: PORT, socket: { data() {} } })
 srv = serve(args, { cwd })

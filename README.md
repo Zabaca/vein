@@ -399,7 +399,7 @@ Reading past the end of a list, a number below zero or a failed `assert` is a tr
 
 **What carries on:** an open page stays as it is, with what is typed in it, and is live again within seconds. A page that stops the app just by being open asks ever more rarely. What went wrong, and where, is printed each time.
 
-An app that stops three times in a row by itself, just after it was started, is not started again: at its start, or in `tick`. Whatever runs it sees that it has ended.
+An app that stops three times in a row by itself, just after it was started, is not started again. By itself means at its start, in `tick`, or before anything was asked of it since it was started. Whatever runs it sees that it has ended. A mistake that a visitor or a program led to never counts, however often.
 
 A failed SQL statement is not a trap. [`vein.server.SqlReasons`](#a-database) prints why it failed.
 
@@ -557,7 +557,7 @@ bun run dev
 | `bun run dev` | Runs the todo example and rebuilds it as you edit |
 | `bun run build` | Builds the todo example into `dist/` |
 | `bun run test` | Runs every browser check; first run `bunx playwright install chromium` |
-| `blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter` | Runs the Blood tests |
+| `blood test pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter test/probe/page` | Runs the Blood tests |
 
 A build takes about 2.5 GiB when both halves compile together, so on a machine with less than 4 GiB they take turns. `bun test/run.mjs` takes `SKIP=dev.mjs` to leave a check out, and `CHROMIUM` to use a browser you already have.
 

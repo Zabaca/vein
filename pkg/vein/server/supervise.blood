@@ -3,8 +3,8 @@
 /// a second time: that process has the app in it and listens for the visitors, and this one only watches it and starts
 /// it again when it stops. No request passes through here.
 ///
-/// The app's process keeps a line open to this one, on which it says three things: that it listens, when its `tick`
-/// runs, and which saves it runs. A browser sends a request again by itself when the connection it kept is closed
+/// The app's process keeps a line open to this one, on which it says four things: that it listens, that it was asked for
+/// something, once it first is, when its `tick` runs, and which saves it runs. A browser sends a request again by itself when the connection it kept is closed
 /// under it, also a save that has just run. The next process is told which ones those were, and refuses them.
 ///
 /// When Blood can catch a trap for one request, this file can go.
@@ -83,6 +83,8 @@ struct Watch {
     heard: std.bytes.Bytes = std.bytes.Bytes.new()
     up: bool = false
     ticking: bool = false
+    /// Whether anything has been asked of it since it was started.
+    asked: bool = false
     ran: Vec<str> = []
     started_ms: u64 = 0
     /// How often in a row it stopped by itself soon after it started.
@@ -98,6 +100,7 @@ fn Watch.start(mut w: Watch) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.
     w.heard = std.bytes.Bytes.new()
     w.up = false
     w.ticking = false
+    w.asked = false
     // A line of its own for each, so that nothing a process before this one said is taken for it.
     let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), 0)
     let listener = std.sys.Net.listen(at, std.sys.ListenOptions {}) catch { e => { give_up_on("can't listen on this machine: $e"); return false } }
@@ -167,6 +170,7 @@ fn Watch.read(mut w: Watch) {
         let line = (std.text.from_utf8_slice(bytes[0..end]) catch { _ => "" }).clone()
         w.heard.consume(end + 1)
         if line == "up" { w.up = true }
+        if line == "asked" { w.asked = true }
         if line == "tick" { w.ticking = true }
         if line == "ticked" { w.ticking = false }
         if cut(line, " ") is .Some((what, id)) {
@@ -280,7 +284,7 @@ fn Watch.keep(mut w: Watch) needs { std.sys.Net, std.sys.Poll, std.sys.Process, 
         // A wish to stop may have reached both at once, as Ctrl-C does.
         w.obey()
         // By itself: nothing a visitor or a program asked led to it.
-        let by_itself = w.ticking
+        let by_itself = w.ticking || !w.asked
         let how = exit
         loop {
             w.stop()
