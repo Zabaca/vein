@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vein dev",
-    "build": "vein build"
+    "build": "vein build",
+    "test": "vein test"
   },
   "devDependencies": {
     "vein": "{{pin}}"

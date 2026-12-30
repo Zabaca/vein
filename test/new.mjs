@@ -1,5 +1,5 @@
-// An app of its own, outside this repository: made with `vein new`, built, opened, changed under `vein dev`, and
-// refused when it names another Vein. Vein is installed from a Git repository made of the files here, the way
+// An app of its own, outside this repository: made with `vein new`, built, opened, tested with `vein test`, changed
+// under `vein dev`, and refused when it names another Vein. Vein is installed from a Git repository made of the files here, the way
 // `bunx github:...` installs it, and everything is deleted afterwards. It builds what it needs itself.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -16,6 +16,8 @@ const tmp = mkdtempSync(join(tmpdir(), 'vein-new-')),
   DEV = 27814,
   // The Blood packages of a repository on this disk are taken only when asked for.
   env = { ...process.env, VEIN_REPO: `file://${vein}`, BLOOD_PKG_ALLOW_LOCAL: '1' }
+// The app's own tests look for their browser where this check does.
+env.CHROMIUM ||= process.env.TR_CHROMIUM ?? ''
 mkdirSync(out, { recursive: true })
 mkdirSync(home, { recursive: true })
 
@@ -101,6 +103,24 @@ try {
     await p.textContent('button'),
   )
   await p.screenshot({ path: join(out, 'new-built.png') })
+
+  for (const turn of ['as made', 'a second time']) {
+    const r = await run(['bun', 'run', 'test'], app)
+    ok(`vein test: the app’s own browser test passes ${turn}`, r.code === 0 && /\b1 pass\b/.test(r.text), r.text)
+  }
+  const server = join(app, 'server/server.blood'),
+    served = readFileSync(server, 'utf8')
+  if (!served.includes('SET n = n + 1')) throw Error('the starter’s server has changed')
+  writeFileSync(server, served.replace('SET n = n + 1', 'SET n = n'))
+  const red = await run(['bun', 'run', 'test'], app)
+  ok('vein test: a server that doesn’t save the press turns it red', red.code !== 0 && red.text.includes('Pressed 1 times'), red.text)
+  writeFileSync(server, served)
+  const blind = await run(['bun', 'run', 'test'], app, { CHROMIUM: join(tmp, 'no-browser') })
+  ok(
+    'vein test: without a browser it says in one line what to install',
+    blind.code !== 0 && blind.text.split('\n').some(l => l.startsWith('No browser') && l.includes('playwright install chromium')),
+    blind.text,
+  )
 
   started.push(
     serve(['bun', 'run', 'dev', '--port', String(DEV)], { cwd: app, env, log: join(out, 'new.log') }),

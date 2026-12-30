@@ -1,0 +1,25 @@
+namespace vein.server
+
+/// A database that refuses everything, as SQLite does a statement it can't read.
+layer Refusing: sql.Db {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { fail sql.Error.UniqueViolation }
+    fn exec_script(s: str) fails { sql.Error } { fail sql.Error.Internal }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Busy }
+    fn commit(tx_id: u64) fails { sql.Error } {}
+    fn rollback(tx_id: u64) fails { sql.Error } {}
+}
+
+test "a failed statement is printed with why, and still fails as it did" {
+    provide { std.sys.Stdio.Capture } {
+        provide { Refusing } {
+            provide { SqlReasons() } {
+                let failed = sql.exec("INSERT INTO items(title) VALUES(?)", [sql.Val.Text("a secret")]) catch {
+                    e => { assert e == sql.Error.UniqueViolation; -1 }
+                }
+                assert failed == -1
+            }
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == "sql failed: Error.UniqueViolation: INSERT INTO items(title) VALUES(?)\n"
+    }
+}

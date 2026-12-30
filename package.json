@@ -2,6 +2,9 @@
   "name": "vein",
   "private": true,
   "type": "module",
+  "exports": {
+    "./test": "./tools/test.mjs"
+  },
   "bin": {
     "vein": "tools/vein.mjs"
   },
@@ -10,8 +13,10 @@
     "build": "bun tools/vein.mjs build todo todoserver examples/web",
     "test": "bun test/run.mjs"
   },
+  "dependencies": {
+    "playwright": "1.61.1"
+  },
   "devDependencies": {
-    "playwright": "1.61.1",
     "prettier": "^3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

@@ -1,0 +1,56 @@
+/// Says why a SQL statement failed, on the server, where the app has one line for it:
+///
+///     provide { sql.sqlite.Open(args[1], .{}), vein.server.SqlReasons() } { ... }
+///
+/// An app answers its visitor `vein.Failed` and nothing more, so without this the reason is lost.
+namespace vein.server
+
+/// One line on the server's error output, with the statement as it was written and without the values in it.
+fn say_sql(why: sql.Error, statement: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("sql failed: $why: $statement")
+}
+
+/// Stands between the app and its database, and prints each statement that fails and why, before the app's code hears
+/// of it. It changes nothing else, and nothing of it reaches a visitor.
+pub layer SqlReasons(): sql.Db needs { sql.Db, std.sys.Stdio } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        sql.Db.run(tx, kind, s, params, stmt_id) catch { e => { say_sql(e, s); fail e } }
+    }
+
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        sql.Db.run_batch(tx, ops) catch {
+            e => {
+                // It can't tell which one of them it was.
+                let all = ""
+                for i in 0..ops.len() {
+                    if i > 0 { all.push("; ") }
+                    all.push(ops[i].sql)
+                }
+                say_sql(e, all)
+                fail e
+            }
+        }
+    }
+
+    fn exec_script(s: str) fails { sql.Error } {
+        sql.Db.exec_script(s) catch { e => { say_sql(e, s); fail e } }
+    }
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        sql.Db.begin(mode) catch { e => { say_sql(e, "BEGIN"); fail e } }
+    }
+
+    fn commit(tx_id: u64) fails { sql.Error } {
+        sql.Db.commit(tx_id) catch { e => { say_sql(e, "COMMIT"); fail e } }
+    }
+
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        sql.Db.rollback(tx_id) catch { e => { say_sql(e, "ROLLBACK"); fail e } }
+    }
+
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        sql.Db.run_savepoint(tx_id, op, seq) catch { e => { say_sql(e, "SAVEPOINT"); fail e } }
+    }
+}

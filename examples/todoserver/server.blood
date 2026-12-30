@@ -265,7 +265,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error } {
         let photos = "${args[1]}-photos"
         std.sys.Fs.make_dir_all(photos)?
         let limits = vein.server.Limits { file: todo.LARGEST_PICTURE }
-        provide { sql.sqlite.Open(args[1], .{}), vein.server.Uploads.In("${args[1]}-uploads", limits) } {
+        provide { sql.sqlite.Open(args[1], .{}), vein.server.SqlReasons(), vein.server.Uploads.In("${args[1]}-uploads", limits) } {
             prepare()?
             provide { Live(photos), Todos(photos) } {
                 std.sys.Stdio.eprintln("listening on ${settings.listen}")

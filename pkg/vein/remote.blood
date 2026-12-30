@@ -18,8 +18,11 @@ namespace vein
 /// function may fail with it, and every call can end in it.
 pub struct Failed {}
 
-/// A call or an answer that doesn't fit the functions this side knows.
-pub struct Mismatch {}
+/// A call, an answer or a page's state that doesn't fit what this side knows.
+pub struct Mismatch {
+    /// The field of the model whose value couldn't be read back, when it was one.
+    pub item: str = ""
+}
 
 /// One call on its way: the function's name and each argument as JSON.
 @derive(std.Json)

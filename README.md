@@ -82,7 +82,11 @@ Give each row a type that holds everything it shows, and hand the rows to `page.
 struct Line { item: Item, edit: Option<Edit> }
 
 impl vein.Row for Line {
-    fn draw(l: Line) -> html.Html { vein"""<li ${vein.key("${l.item.id}")}>${l.item.title}</li>""" }
+    fn draw(l: Line) -> html.Html {
+        vein"""
+        <li ${vein.key("${l.item.id}")}>${l.item.title}</li>
+        """
+    }
 }
 ```
 
@@ -382,6 +386,10 @@ Reading past the end of a list, a number below zero or a failed `assert` is a tr
 - A program on a socket is cut off and has to connect again.
 - An app that stops three times in a row by itself, just after it was started, is not started again.
 
+A failed SQL statement is not a trap. [`vein.server.SqlReasons`](#a-database) prints why it failed.
+
+A page whose saved state can't be read back, such as a number below zero where the model has a `u64`, says in the browser's console which item didn't fit. It says the page and the app are different versions only when their fields differ.
+
 What it doesn't protect from:
 
 - **What the app keeps in memory is gone.** What is in the database is kept, and a transaction that was cut off leaves nothing behind.
@@ -430,16 +438,62 @@ bun install
 bun run dev
 ```
 
-Then open http://127.0.0.1:3000. You have a page in `app/`, its server in `server/`, and its styles and start script in `web/`. No clone of Vein is needed.
+Then open http://127.0.0.1:3000. You have a page in `app/`, its server in `server/`, its styles and start script in `web/`, and a browser test in `test/`. No clone of Vein is needed.
+
+`bun run test` builds the app and runs that test in a browser. It needs one, once: `bunx playwright install chromium` (on Linux add `--with-deps`), or set `CHROMIUM` to a Chromium you have.
 
 | Command | What it does |
 |---|---|
 | `bun run dev` (`vein dev`) | Runs the app and rebuilds it as you edit. `--port` and `--db` change the port (3000) and the database file (`dev.db`) |
 | `bun run build` (`vein build`) | Writes the server, the page's WebAssembly and the browser's files into `dist/`, then prints how to run it |
+| `bun run test` (`vein test`) | Builds the app into `test-out/` and runs the browser tests in `test/`. [See below](#test-it) |
 
 Dev mode shows a change when you save the file: styles in place, code after a build that takes a few seconds. A mistake appears at the bottom of the page while the last working version keeps running.
 
 The app names Vein at one commit, in `package.json` for the command and in each `package.blood` for the Blood packages. To move to a newer Vein, change the commit in all of them and run `bun install`. If the command and the packages differ, the command stops and says so. `bridge.js`, the browser's half of Vein, is always the command's own: a file of that name in `web/` is not used.
+
+#### Test it
+
+The starter's test presses the button on one page and waits to see it on a second visitor's:
+
+```js
+import { test } from 'vein/test'
+
+test('a press on one page shows on a second visitor’s page', async ({ visit }) => {
+  const one = await visit('/'),
+    two = await visit('/')
+  await one.click('button')
+  await two.see('text=Pressed 1 times')
+})
+```
+
+- Each test has a server of its own, on a free port, with a database that starts empty. It is stopped when the test ends.
+- `visit(path)` is a new visitor, with cookies of its own, on that page once the page has been taken over by the app. It is a [Playwright page](https://playwright.dev/docs/api/class-page).
+- `page.see(selector)` waits for something to appear.
+- `url` is where the server is, for `fetch`. `expect` comes from `vein/test` too.
+- A mistake in the page's script fails the test, and what the server printed is shown with a failure.
+
+The helper is Vein's own, so moving to a newer Vein moves it too. An app made before it had this command takes `"test": "vein test"` among the scripts in its `package.json`, a `test/` folder, and `test-out/` in its `.gitignore`.
+
+#### A database
+
+The starter keeps its count in SQLite ([Blood's `sql`](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/sql)). Put `vein.server.SqlReasons()` after the database where `main` provides it, as the starter does:
+
+```blood
+provide { sql.sqlite.Open(args[1], .{}), vein.server.SqlReasons(), vein.server.Uploads.None } { ... }
+```
+
+A statement that fails is then printed by the server with why, such as `sql failed: Error.UniqueViolation: INSERT INTO items(title) VALUES(?)`, also when the app answers its visitor only `vein.Failed`. The values are left out, and the visitor is sent none of it. It sees the statements that fail, not a result that can't be read into the type asked for.
+
+#### An app made with an older Vein
+
+**An app without a database, made before `SqlReasons`,** has to let `vein.server` use Blood's `sql`, or its packages can't be locked (`authority approval required`). In `workspace.blood`, add this line to `grants`:
+
+```
+Grant { via: ["vein.server", "sql"], caps: [.Clock] }
+```
+
+An app whose `server/package.blood` already names `sql` needs nothing here.
 
 **An app made before the server restarted itself** ([see above](#when-the-app-has-a-mistake)) has to grant `vein.server` two more things, `.Env` and `.Stdio`, or its build stops with `rejected service_wiring`. In `server/package.blood`, give the line that names `vein.server` this list, and keep the rest of the line:
 
@@ -453,7 +507,7 @@ Then lock the packages anew, in the app's folder. A build alone doesn't notice t
 blood pkg lock
 ```
 
-The page's `package.blood` and `workspace.blood` stay as they are.
+For this change the page's `package.blood` and `workspace.blood` stay as they are.
 
 An app laid out otherwise names its parts: `vein dev PAGE SERVER WEB` and `vein build PAGE SERVER WEB`, with the two package names and the folder of browser files.
 
@@ -485,7 +539,7 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 | `web/bridge.js` | Vein's JavaScript: patches the page. An app adds a few lines to start it, as in `examples/web/start.js` |
 | `examples/counter` | The smallest app, browser only; `test/counter.mjs` shows the page that loads it |
 | `examples/todo`, `examples/todoserver` | Pages, SQLite, drag to reorder, server functions |
-| `tools` | The `vein` command, and in `tools/template` the app `vein new` makes |
+| `tools` | The `vein` command, what `vein/test` is, and in `tools/template` the app `vein new` makes |
 | `test` | Browser checks, and the same app in React to compare timings |
 
 ## Limits

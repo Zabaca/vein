@@ -52,7 +52,12 @@ export function dev({ app, page, server, web, port, database }) {
     p.exited.then(() => servers.delete(p))
     let text = ''
     ;(async () => {
-      for await (const c of p.stderr) text = (text + new TextDecoder().decode(c)).slice(-4000)
+      for await (const c of p.stderr) {
+        const more = new TextDecoder().decode(c)
+        text = (text + more).slice(-4000)
+        // What the app's server says, such as why a SQL statement failed. Its own port is nobody's business.
+        process.stderr.write(more.replace(/^listening on .*\n/gm, ''))
+      }
     })()
     for (let i = 0; i < 200 && p.exitCode === null && !p.signalCode; i++) {
       try {

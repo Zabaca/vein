@@ -188,7 +188,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error } {
         let mode = if args.len() < 4 { "" } else { args[3].clone() }
         let failing = mode == "fails-at-start"
         let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sockets: mode != "no-sockets", tick_ms: if failing { .Some(10) } else { .None } }
-        provide { sql.sqlite.Open(args[1], .{}), vein.server.Uploads.None } {
+        provide { sql.sqlite.Open(args[1], .{}), vein.server.SqlReasons(), vein.server.Uploads.None } {
             let _ = sql"CREATE TABLE IF NOT EXISTS notes(who TEXT NOT NULL, note TEXT NOT NULL)".exec()?
             let _ = sql"CREATE TABLE IF NOT EXISTS number(n INTEGER NOT NULL)".exec()?
             let _ = sql"INSERT INTO number(n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM number)".exec()?

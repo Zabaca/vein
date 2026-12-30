@@ -1,10 +1,16 @@
 namespace app
 
 @derive(std.Json, vein.Msg)
-pub enum Msg { Up }
+pub enum Msg {
+    /// The server runs this one too, and keeps what it changed.
+    @vein.Msg(save: true)
+    Up
+}
 
 @derive(vein.Model)
 pub struct Model {
+    /// The server fills this in.
+    @vein.Model(server: true)
     count: u64 = 0
 }
 

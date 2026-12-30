@@ -1,28 +1,42 @@
 namespace server
 
-pub layer Pages(): vein.server.Backend {
+const MIGRATIONS: [sql.Migration; 1] = [
+    sql.Migration { version: 1, name: "counter", up: "CREATE TABLE counter(n INTEGER NOT NULL); INSERT INTO counter(n) VALUES(0)" },
+]
+
+pub layer Pages(): vein.server.Backend needs { sql.Db } {
     fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
         if visit.path != "/" { return .None }
-        .Some(vein.server.drawn<app.Model, app.Msg, vein.NoReply>(visit, app.Model {}))
+        let n = sql"SELECT n FROM counter".scalar<i64>() catch { _ => fail vein.Failed {} }
+        .Some(vein.server.drawn<app.Model, app.Msg, vein.NoReply>(visit, app.Model { count: n.to_u64() }))
     }
 
-    // The page saves nothing and calls nothing on the server yet.
-    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } { fail vein.server.Refused {} }
+    /// Does to the database what the app's `on` does to the page.
+    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } {
+        match vein.server.message<app.Msg>(msg)? {
+            .Up => { let _ = sql"UPDATE counter SET n = n + 1".exec() catch { _ => fail vein.Failed {} } }
+        }
+    }
+
+    // The page calls nothing on the server yet.
     fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch } { fail vein.Mismatch {} }
 }
 
 /// `server <port or address:port> <database file> <folder of browser files> [<site> ...]`
-/// Nothing is stored yet, so the database file goes unused.
-pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() < 3 { std.sys.Stdio.eprintln("usage: server [ADDRESS:]PORT DATABASE FILES [https://SITE ...]"); return 2 }
         let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sites: args[3..args.len()].to_vec() }
-        provide { vein.server.Uploads.None, Pages() } {
-            std.sys.Stdio.eprintln("listening on ${settings.listen}")
-            vein.server.serve(settings) catch {
-                vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
-                e => fail e
+        // `SqlReasons` prints why a statement failed. The visitor is never told.
+        provide { sql.sqlite.Open(args[1], .{}), vein.server.SqlReasons(), vein.server.Uploads.None } {
+            let _ = sql.migrate(MIGRATIONS[0..MIGRATIONS.len()])?
+            provide { Pages() } {
+                std.sys.Stdio.eprintln("listening on ${settings.listen}")
+                vein.server.serve(settings) catch {
+                    vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
+                    e => fail e
+                }
             }
         }
         0

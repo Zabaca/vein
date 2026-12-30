@@ -38,7 +38,9 @@ pub fn put<C: Component<P, M, O, R>, P: std.Json, M: Msg + std.Json, O: std.Json
 /// [[vein.put]] with content of the page's for the component to place where its `draw` has [[vein.slot]]. The content is
 /// drawn by the page, with the page's messages: a click in it reaches the page.
 ///
-///     ${vein.put_with("edit", Dialog {}, props, vein"""<form @submit=${Msg.Rename}>..</form>""")}
+///     ${vein.put_with("edit", Dialog {}, props, vein"""
+///         <form @submit=${Msg.Rename}>..</form>
+///         """)}
 pub fn put_with<C: Component<P, M, O, R>, P: std.Json, M: Msg + std.Json, O: std.Json, R: Reply>(name: str, which: C, props: P, move content: html.Html) -> html.Html {
     let inner = html.Html.into_str(Component.draw(Component.start<C>(props), props))
     host(name, Msg.kind<M>(), std.json.encode(props), filled(move inner, name, .Some(html.Html.into_str(move content))))

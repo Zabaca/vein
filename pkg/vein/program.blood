@@ -72,7 +72,10 @@ pub fn vein.wire.check(list: Vec<str>, names: str, count: u64) fails { Mismatch 
     if list.len() != count + 1 || list[0] != names { fail Mismatch {} }
 }
 pub fn vein.wire.item<T: std.Json>(list: Vec<str>, i: u64) -> T fails { Mismatch } {
-    std.json.decode<T>(list[i]) catch { _ => fail Mismatch {} }
+    std.json.decode<T>(list[i]) catch {
+        // The first of the list is the names of the fields, in the order of their values.
+        _ => fail Mismatch { item: std.text.split(list[0], " ")[i - 1].clone() }
+    }
 }
 
 /// Tells whether two states are the same without sending either: the server answers a change with this, and the
@@ -104,6 +107,7 @@ priv const KEEP: u32 = 19
 priv const ROWS: u32 = 20
 priv const PART_REPLY: u32 = 21
 priv const TO: u32 = 22
+priv const WHY: u32 = 23
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -147,6 +151,11 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             app.calls.clear()
             return app.text.len()
         }
+        // Why the last `RESTORE` or `VISIT` didn't fit.
+        WHY => {
+            app.text = std.mem.take(mut app.why)
+            return app.text.len()
+        }
         // Where the last message sends the visitor, or 0 when nowhere.
         TO => {
             app.text = std.mem.take(mut app.to)
@@ -167,14 +176,14 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
         }
         RESTORE => {
             let kept = read<Vec<str>>(a) ?? return MISFIT
-            Model.restore(mut app.model, kept) catch { _ => return MISFIT }
+            Model.restore(mut app.model, kept) catch { e => return app.misfit(e) }
             app.sure = kept.clone()
             app.taken.clear()
         }
         VISIT => {
             let kept = read<Vec<str>>(a) ?? return MISFIT
             let next = Program.start<S>()
-            Model.restore(mut next, kept) catch { _ => return MISFIT }
+            Model.restore(mut next, kept) catch { e => return app.misfit(e) }
             Program.moved(mut next, app.model)
             app.model = move next
             // Drawn anew even if it looks the same: what components had on the page before has been taken off it.
@@ -295,6 +304,16 @@ fn App.component<S: std.Storable, M: std.Json>(mut app: App<S>, op: u32, a: [u8]
         _ => return MISFIT
     }
     DONE
+}
+
+/// Notes why the server's state didn't fit, for the bridge to say.
+priv fn App.misfit<S: std.Storable>(mut app: App<S>, e: Mismatch) -> u64 {
+    app.why = if e.item.is_empty() {
+        "the page and the app are different versions"
+    } else {
+        "the page's saved state can't be read back: its item `${e.item}` didn't fit"
+    }
+    MISFIT
 }
 
 priv fn copy(s: str, mut out: [u8]) -> u64 {

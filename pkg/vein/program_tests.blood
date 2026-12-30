@@ -1,0 +1,41 @@
+namespace vein
+
+@derive(std.Json, vein.Msg)
+priv enum Nothing { None }
+
+@derive(vein.Model)
+priv struct Shown {
+    @vein.Model(server: true)
+    title: str = ""
+    @vein.Model(server: true)
+    count: u64 = 0
+}
+
+impl Program<Nothing, NoReply> for Shown {
+    fn start() -> Self { Shown {} }
+    fn title(m: Self) -> str { m.title.clone() }
+    fn draw(m: Self, mut page: Page) -> html.Html { html.Html.empty() }
+    fn on(mut m: Self, move msg: Nothing, mut ev: Event) {}
+    fn reply(mut m: Self, move r: NoReply) {}
+    fn failed(mut m: Self, msg: Nothing, value: str) {}
+}
+
+/// What the browser is told when it hands the app this state: nothing when it fits.
+fn why_not(state: str) -> str {
+    let nothing: Vec<u8> = []
+    let out: Vec<u8> = Vec.filled(200, 0u8)
+    let handle = run<Shown, Nothing, NoReply>(OPEN, 0, nothing.view_of(), nothing.view_of(), mut out)
+    if run<Shown, Nothing, NoReply>(RESTORE, handle, std.bytes.of_str(state).view_of(), nothing.view_of(), mut out) != MISFIT { return "" }
+    let len = run<Shown, Nothing, NoReply>(WHY, handle, nothing.view_of(), nothing.view_of(), mut out)
+    let _ = run<Shown, Nothing, NoReply>(READ, handle, nothing.view_of(), nothing.view_of(), mut out)
+    std.text.from_utf8_slice(out[0..len]) catch { _ => "not text" }
+}
+
+test "a saved state that can't be read back names the item that didn't fit" {
+    let good: Vec<str> = ["title count", "\"Hi\"", "2"]
+    assert why_not(std.json.encode(good)) == ""
+    let bad: Vec<str> = ["title count", "\"Hi\"", "-2"]
+    assert why_not(std.json.encode(bad)) == "the page's saved state can't be read back: its item `count` didn't fit"
+    let older: Vec<str> = ["title", "\"Hi\""]
+    assert why_not(std.json.encode(older)) == "the page and the app are different versions"
+}

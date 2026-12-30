@@ -4,8 +4,10 @@
   "workspaces": {
     "": {
       "name": "vein",
-      "devDependencies": {
+      "dependencies": {
         "playwright": "1.61.1",
+      },
+      "devDependencies": {
         "prettier": "^3",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",

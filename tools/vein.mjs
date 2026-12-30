@@ -11,9 +11,10 @@ const USAGE = `usage:
   vein new <name>                         make a new app in the folder <name>
   vein dev [--port N] [--db FILE]         run the app and rebuild it when a file is saved
   vein build                              build the app into dist/
+  vein test                               build the app and run its browser tests, the files in test/
 
 An app made with \`vein new\` has its page in the package \`app\`, its server in \`server\` and its browser files in \`web/\`.
-For another layout, name them: vein dev PAGE SERVER WEB, vein build PAGE [SERVER [WEB]].`
+For another layout, name them: vein dev PAGE SERVER WEB, vein build PAGE [SERVER [WEB]], vein test PAGE SERVER [WEB].`
 
 // Where the app's Blood packages and the command come from.
 const REPO = process.env.VEIN_REPO ?? 'https://github.com/Zabaca/vein'
@@ -59,7 +60,7 @@ async function create(where) {
       readFileSync(from, 'utf8').replace(/\{\{(\w+)\}\}/g, (_, k) => values[k]),
     )
   }
-  console.log(`Made ${to}\n\n  cd ${where}\n  bun install\n  bun run dev`)
+  console.log(`Made ${to}\n\n  cd ${where}\n  bun install\n  bun run dev\n\nbun run test opens it in a browser. Once, for that browser: bunx playwright install chromium`)
 }
 
 /** Which packages and folder of browser files make up the app. */
@@ -70,8 +71,8 @@ function layout(app, names) {
   return { app, page, server, web: existsSync(join(app, folder)) ? join(app, folder) : null }
 }
 
-async function build({ app, page, server, web }) {
-  const dist = join(app, 'dist'),
+async function build({ app, page, server, web }, into = 'dist') {
+  const dist = join(app, into),
     files = join(dist, 'files'),
     fresh = join(dist, '.new')
   rmSync(fresh, { recursive: true, force: true })
@@ -94,7 +95,34 @@ async function build({ app, page, server, web }) {
   renameSync(join(fresh, `${page}.wasm`), join(files, `${page}.wasm`))
   if (server) renameSync(join(fresh, server), join(dist, server))
   rmSync(fresh, { recursive: true, force: true })
-  console.log(server ? `built: dist/${server} 3000 dist/${page}.db dist/files` : `built: dist/files/${page}.wasm`)
+}
+
+/** Says in one line what to get when there is no browser to test in, before anything is built. */
+async function needsBrowser() {
+  try {
+    const { browser } = await import('./browser.mjs')
+    await (await browser()).close()
+  } catch {
+    throw new Stop(
+      'No browser for the tests: run `bunx playwright install chromium` (on Linux add --with-deps), or set CHROMIUM to a Chromium you have.',
+    )
+  }
+}
+
+/** Builds the app into test-out/, apart from dist/, and runs the tests in test/ against it. */
+async function test(parts) {
+  if (!parts.server) throw new Stop('`vein test` needs the app\'s server: vein test PAGE SERVER [WEB].')
+  if (!existsSync(join(parts.app, 'test'))) throw new Stop(`There is no folder ${join(parts.app, 'test')} of tests.`)
+  await needsBrowser()
+  console.log('building…')
+  await build(parts, 'test-out')
+  const out = join(parts.app, 'test-out')
+  const p = Bun.spawn([process.execPath, 'test', './test/'], {
+    cwd: parts.app,
+    env: { ...process.env, VEIN_TEST_SERVER: join(out, parts.server), VEIN_TEST_FILES: join(out, 'files') },
+    stdio: ['inherit', 'inherit', 'inherit'],
+  })
+  process.exit(await p.exited)
 }
 
 async function main() {
@@ -105,7 +133,7 @@ async function main() {
   const [verb, ...names] = positionals
   if (values.help) return console.log(USAGE)
   if (verb === 'new' && names.length === 1) return create(names[0])
-  if ((verb !== 'dev' && verb !== 'build') || names.length > 3 || (verb === 'dev' && names.length === 1)) {
+  if (!['dev', 'build', 'test'].includes(verb) || names.length > 3 || (verb !== 'build' && names.length === 1)) {
     console.error(USAGE)
     process.exit(2)
   }
@@ -114,7 +142,12 @@ async function main() {
   samePin(app)
   await packages(app)
   const parts = layout(app, names)
-  if (verb === 'build') return build(parts)
+  if (verb === 'test') return test(parts)
+  if (verb === 'build') {
+    await build(parts)
+    const { page, server } = parts
+    return console.log(server ? `built: dist/${server} 3000 dist/${page}.db dist/files` : `built: dist/files/${page}.wasm`)
+  }
   return dev({ ...parts, port: Number(values.port), database: resolve(app, values.db) })
 }
 

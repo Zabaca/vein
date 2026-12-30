@@ -28,7 +28,8 @@ const OPEN = 0,
   KEEP = 19,
   ROWS = 20,
   PART_REPLY = 21,
-  TO = 22
+  TO = 22,
+  WHY = 23
 const MISFIT = 1
 
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
@@ -479,6 +480,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   // Fills in the server's fields, for `render` to show. A state this app can't read comes from a newer server: load its page and app.
   function fill(op, { title, kept }) {
     if (run(op, JSON.stringify(kept)) === MISFIT) {
+      console.error(`Vein: ${text(WHY)}`)
       location.reload()
       return false
     }
@@ -866,7 +868,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   // What was typed into the server's page before the app was here to hear it.
   const early = []
   if (server) {
-    if (run(RESTORE, JSON.stringify(server.kept)) === MISFIT) throw Error('the page and the app are different versions')
+    if (run(RESTORE, JSON.stringify(server.kept)) === MISFIT) throw Error(text(WHY))
     strip(root)
     for (const el of root.querySelectorAll('input, textarea'))
       if (el.type === 'file' ? el.files.length : el.value !== el.defaultValue)
@@ -903,6 +905,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     }
   listen()
   peek()
+  // The page is the app's now: `vein/test` waits for this.
+  window.veinAlive = true
   document.addEventListener('visibilitychange', listen)
   document.addEventListener('visibilitychange', peek)
   addEventListener('pagehide', () => line?.close())

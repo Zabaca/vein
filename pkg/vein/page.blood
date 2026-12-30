@@ -6,7 +6,13 @@ namespace vein
 ///
 ///     @derive(Eq, Hash)
 ///     struct Line { item: Item, open: bool }
-///     impl vein.Row for Line { fn draw(l: Line) -> html.Html { vein"""<li ${vein.key("${l.item.id}")}>..</li>""" } }
+///     impl vein.Row for Line {
+///         fn draw(l: Line) -> html.Html {
+///             vein"""
+///             <li ${vein.key("${l.item.id}")}>..</li>
+///             """
+///         }
+///     }
 pub trait Row {
     fn draw(r: Self) -> html.Html
 }
