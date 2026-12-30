@@ -103,6 +103,7 @@ priv const PART_SEND: u32 = 18
 priv const KEEP: u32 = 19
 priv const ROWS: u32 = 20
 priv const PART_REPLY: u32 = 21
+priv const TO: u32 = 22
 
 // What the ones that change the model answer. The page follows when the bridge asks for `HTML`.
 priv const DONE: u64 = 0
@@ -146,6 +147,11 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             app.calls.clear()
             return app.text.len()
         }
+        // Where the last message sends the visitor, or 0 when nowhere.
+        TO => {
+            app.text = std.mem.take(mut app.to)
+            return app.text.len()
+        }
         READ => {
             let n = if app.text.is_empty() { copy(app.html, mut out) } else { copy(app.text, mut out) }
             app.text = ""
@@ -157,6 +163,7 @@ fn App.act<S: Program<M, R> + Model + std.Storable, M: Msg + std.Json, R: Reply>
             app.files.clear()
             Program.on(mut app.model, move m, mut ev)
             for c in ev.calls { app.calls.push(c.clone()) }
+            app.to = ev.to ?? ""
         }
         RESTORE => {
             let kept = read<Vec<str>>(a) ?? return MISFIT
@@ -260,7 +267,7 @@ fn App.component<S: std.Storable, M: std.Json>(mut app: App<S>, op: u32, a: [u8]
             return app.text.len()
         }
         // A message `b[0]`, with the value `b[1]`, for the component named `a`. 0 when it has gone, else its HTML, its
-        // number, what it asks of the server and what it tells the page.
+        // number, what it asks of the server, where it sends the visitor and what it tells the page.
         PART_SEND => {
             let got = read<Vec<str>>(b) ?? return 0
             if got.len() != 2 { return 0 }

@@ -1,0 +1,198 @@
+// What a visitor expects of any page (test/probe, /expected) in a real browser, with no script of the app's own:
+// typing and clicks are not lost, a page that is away comes back, and one line or attribute does the rest.
+import { rmSync } from 'fs'
+import { chromium } from 'playwright'
+import { command } from '../tools/blood.mjs'
+import { answers, out, serve } from './lib.mjs'
+
+const cwd = out + '/probe',
+  PORT = 27873,
+  u = `http://127.0.0.1:${PORT}/`
+let bad = 0,
+  srv
+const ok = (n, c, x = '') => {
+  if (!c) bad++
+  console.log(c ? 'ok  ' : 'FAIL', n, c ? '' : x)
+}
+const up = async () => {
+  srv = serve([...command('./probeserver'), String(PORT), 'expected.db', 'files'], { cwd })
+  return answers(srv, u)
+}
+for (const x of ['', '-wal', '-shm']) rmSync(cwd + '/expected.db' + x, { force: true })
+await up()
+const b = await chromium.launch(),
+  errs = []
+const fresh = async (path = 'expected', before) => {
+  const context = await b.newContext({ timezoneId: 'Asia/Tokyo', locale: 'en-GB' })
+  const p = await context.newPage()
+  p.setDefaultTimeout(8000)
+  p.on('pageerror', e => errs.push(e.message))
+  await before?.(p)
+  await p.goto(u + path, { waitUntil: before ? 'commit' : 'load' })
+  return p
+}
+const open = async (path, before) => {
+  const p = await fresh(path, before)
+  await p.waitForFunction('window.ready')
+  await p.waitForTimeout(100)
+  return p
+}
+// Holds back what goes to `address` until it is let go.
+const hold = async (p, address) => {
+  let go
+  const held = new Promise(f => (go = f))
+  await p.route(address, async r => (await held, await r.continue()))
+  return go
+}
+const text = (p, id) => p.locator('#' + id).innerText()
+
+// before the script has taken the page over
+let release
+let p = await fresh('expected', async p => (release = await hold(p, '**/_vein/files/start.js')))
+await p.locator('[aria-label=Add]').waitFor()
+await p.locator('[aria-label=Add]').pressSequentially('milk')
+await p.locator('[aria-label=Add]').press('Enter')
+await p.locator('text=Count').click()
+await p.locator('text=Count').click()
+await p.locator('[type=checkbox]').click()
+ok('a form sent before the script has arrived stays on the page', p.url() === u + 'expected', p.url())
+ok('a time is readable before then, in UTC', /2026.*UTC/.test(await text(p, 'when')), await text(p, 'when'))
+release()
+await p.waitForFunction('window.ready')
+await p.waitForTimeout(200)
+const early = [await text(p, 'added'), await text(p, 'counted'), await text(p, 'ticked'), await p.inputValue('[aria-label=Add]')]
+ok('and then Enter and every click are done, once each', early.join() === 'milk,2,true,', early)
+ok('the box is ticked as it was left', await p.locator('[type=checkbox]').isChecked())
+
+// while the next page loads
+p = await open('')
+release = await hold(p, '**/_vein/data')
+await p.locator('nav a', { hasText: 'Plain' }).click()
+await p.waitForTimeout(100)
+await p.locator('[aria-label=Own]').click()
+await p.keyboard.type('lost?')
+await p.locator('[aria-label=Box]').press('Enter')
+ok(
+  'the page that is being left takes no typing and no keys',
+  (await p.inputValue('[aria-label=Own]')) === '' && (await text(p, 'entered')) === '0',
+  [await p.inputValue('[aria-label=Own]'), await text(p, 'entered')],
+)
+await p.locator('nav a', { hasText: 'Write' }).click()
+release()
+await p.locator('h1', { hasText: 'Write' }).waitFor()
+ok('but a link still works, and the page that arrives takes typing', p.url() === u + 'write', p.url())
+await p.keyboard.type('!')
+ok('as ever', (await p.inputValue('textarea')) === 'Some words!')
+
+// a server that is away
+p = await open('')
+await p.fill('[aria-label=Own]', 'still here')
+srv.kill()
+await srv.exited
+await p.locator('nav a', { hasText: 'Plain' }).click()
+await p.waitForTimeout(1500)
+ok(
+  'a link followed while the server is away leaves the page as it is',
+  p.url() === u && (await p.inputValue('[aria-label=Own]')) === 'still here',
+  p.url(),
+)
+await up()
+await p.locator('h1', { hasText: 'Plain' }).waitFor({ timeout: 10_000 })
+ok('and goes there once it is back', p.url() === u + 'plain', p.url())
+
+// the app sends the visitor elsewhere
+for (const [button, to, how] of [
+  ['Go', 'plain', 'after a message'],
+  ['Leave', 'x', 'after a save'],
+  ['Part', 'write', 'from a component'],
+]) {
+  p = await open()
+  await p.getByRole('button', { name: button, exact: true }).click()
+  await p.waitForURL(u + to)
+  ok(`one line sends the visitor to another page ${how}`, true)
+}
+p = await open()
+await p.route('**/_vein/act', r => r.abort())
+await p.getByRole('button', { name: 'Leave' }).click()
+await p.waitForTimeout(500)
+ok('and not after a save that failed', p.url() === u + 'expected', p.url())
+
+// places in lists
+p = await open()
+const place = () =>
+  p.evaluate(() => {
+    const list = document.getElementById('kept'),
+      row = [...list.children].find(r => r.textContent === 'Line 110')
+    return Math.round(row.getBoundingClientRect().top - list.getBoundingClientRect().top)
+  })
+const left = id => p.evaluate(id => ((e = document.getElementById(id)) => Math.round(e.scrollHeight - e.scrollTop - e.clientHeight))(), id)
+ok('a list kept at its bottom starts there', (await left('ends')) <= 1, await left('ends'))
+await p.evaluate(() => (document.getElementById('kept').scrollTop = 200))
+const was = await place()
+await p.click('text=Above')
+ok('rows that come above leave the list where it was', (await place()) === was, [was, await place()])
+await p.click('text=Below')
+ok('one at its bottom stays there as rows come', (await left('ends')) <= 1, await left('ends'))
+await p.evaluate(() => (document.getElementById('ends').scrollTop = 50))
+await p.click('text=Below')
+ok('one that was scrolled up is left alone', (await p.evaluate(() => document.getElementById('ends').scrollTop)) === 50)
+
+// focus after a field goes
+await p.getByRole('button', { name: 'Edit' }).click()
+await p.locator('[aria-label=Edit]').press('Enter')
+const focused = () => p.evaluate(() => document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent)
+ok('the focus goes where the app said when a field goes', (await focused()) === 'Next', await focused())
+
+// a button that goes
+await p.getByRole('button', { name: 'Start' }).click()
+await p.waitForTimeout(100)
+ok('a button that goes does not become its neighbour', (await text(p, 'sent')) === '0', await text(p, 'sent'))
+await p.getByRole('button', { name: 'Send' }).click()
+ok('which works when it is clicked itself', (await text(p, 'sent')) === '1')
+
+// times
+const when = () => p.locator('#when, #times li').allInnerTexts()
+let said = await when()
+// 1790000000 is 21 September 2026, 14:13 UTC, and 23:13 in Tokyo.
+ok(
+  'a time shows in the visitor’s own zone and language',
+  said.join('; ') === '21 Sept 2026, 23:13; 21 Sept 2026, 23:13; 27 Sept 2026, 23:13',
+  said,
+)
+await p.click('text=Below')
+said = await when()
+ok('also one in a row that changes', said[0] === said[1] && said[2] === '30 Sept 2026, 23:13', said)
+await p.screenshot({ path: out + '/expected.png' })
+
+// a tab out of sight
+p = await (await b.newContext()).newPage()
+p.on('pageerror', e => errs.push(e.message))
+await p.clock.install()
+await p.goto(u + 'x')
+await p.waitForFunction('window.ready')
+const sight = state =>
+  p.evaluate(s => {
+    Object.defineProperty(document, 'visibilityState', { value: s, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, state)
+const answered = []
+p.on('response', r => r.url().endsWith('/_vein/data') && answered.push(r))
+await sight('hidden')
+await fetch(u + 'say', { method: 'POST', body: 'while away' })
+await p.clock.runFor(30_000)
+ok('a tab out of sight asks nothing for a while', answered.length === 0, answered.length)
+await p.clock.runFor(31_000)
+await p.waitForFunction(() => document.title === 'Probe (1)')
+const body = await answered[0].text()
+ok('then its title shows that something is new', (await p.locator('#said').innerText()) === '')
+ok('for a small answer', answered.length === 1 && body.length < 150, [answered.length, body])
+console.log(`one look from a tab out of sight: ${body.length} bytes back: ${body}`)
+await sight('visible')
+await p.locator('#said', { hasText: 'while away' }).waitFor()
+ok('back in sight it catches up', (await p.title()) === 'Probe (1)', await p.title())
+
+ok('no page errors', !errs.length, errs)
+await b.close()
+srv.kill()
+console.log(bad ? `${bad} failed` : 'all passed')
+process.exit(bad ? 1 : 0)

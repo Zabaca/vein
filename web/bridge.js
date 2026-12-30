@@ -27,7 +27,8 @@ const OPEN = 0,
   PART_SEND = 18,
   KEEP = 19,
   ROWS = 20,
-  PART_REPLY = 21
+  PART_REPLY = 21,
+  TO = 22
 const MISFIT = 1
 
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
@@ -173,8 +174,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     const focused = document.activeElement,
       row = root.contains(focused) && focused.closest('[data-v-key]')
     const up = []
-    for (let n = focused; row && n !== row; n = n.parentElement) up.push(n.parentElement)
+    for (let n = focused; n && n !== root && root.contains(n); n = n.parentElement) up.push(n.parentElement)
+    const places = note_places()
     fresh = null
+    swapped = null
     lists = rows
     lost = false
     rendering = true
@@ -190,13 +193,19 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         }
       }
       parts()
+      local_times()
     } finally {
       rendering = false
       drawn = []
     }
     // One in content that isn't shown can't have it.
     if (fresh?.checkVisibility?.() === false) fresh = null
-    const { came, gone } = settle_layers(focused)
+    // The button that was clicked made way for a new one in its place.
+    const instead = swapped && focused === clicked ? swapped.to : null,
+      moved = swapped?.moved
+    if (swapped && pressed === clicked) pressed = swapped.to
+    keep_places(places)
+    const { came, gone } = settle_layers(instead ?? focused)
     // A dialog that has just opened takes the focus, if nothing in it asked for it.
     const dialog = came.findLast(el => el.matches(MODAL))
     if (dialog && !dialog.contains(fresh) && !dialog.contains(document.activeElement)) fresh = first_in(dialog)
@@ -206,9 +215,22 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       !fresh && (!document.activeElement || document.activeElement === document.body)
         ? gone.flatMap(l => l.openers).find(o => o.isConnected && o !== document.body)
         : null
+    // What had the focus has gone: the app may have said where it goes, with `data-v-focus`.
+    const went = root !== focused && up.length > 0 && (!focused.isConnected || focused.checkVisibility?.() === false)
+    let meant = null
+    if (went && (!instead || moved))
+      for (const n of up) {
+        const to = n.isConnected && (n.matches('[data-v-focus]') ? n : n.querySelector('[data-v-focus]'))
+        if (!to) continue
+        meant = to.matches('input, textarea, select, button, a[href], [tabindex]') ? to : first_in(to)
+        break
+      }
     const next =
       fresh ??
       back ??
+      (moved ? null : instead) ??
+      meant ??
+      instead ??
       (row?.isConnected && !focused.isConnected
         ? up.find(n => n.isConnected)?.querySelector('button, input, select, textarea, a[href]')
         : null)
@@ -216,7 +238,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     fresh = null
     if (next) {
       next.focus({ preventScroll: true })
-      if (next !== back) {
+      if (next !== back && next !== instead) {
         if (next.nodeName === 'INPUT') next.select()
         if (next.nodeName === 'TEXTAREA') next.setSelectionRange(next.value.length, next.value.length)
       }
@@ -224,6 +246,55 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     }
     // Moving an element drops its focus in browsers without moveBefore.
     if (focused !== document.activeElement && focused?.isConnected && root.contains(focused)) focused.focus({ preventScroll: true })
+  }
+  // A list with `data-v-scroll` keeps the row that is at its top where it is, though rows come above it; with
+  // `data-v-scroll="bottom"`, one that is at its bottom stays there. It scrolls itself, or whatever around it does.
+  const scroller = el => {
+    for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement)
+      if (/auto|scroll/.test(getComputedStyle(n).overflowY)) return n
+    return document.scrollingElement
+  }
+  const topOf = s => (s === document.scrollingElement ? 0 : s.getBoundingClientRect().top + s.clientTop)
+  let placed = new WeakSet()
+  function note_places() {
+    return [...root.querySelectorAll('[data-v-scroll]')].map(el => {
+      const s = scroller(el),
+        top = topOf(s),
+        end = el.getAttribute('data-v-scroll') === 'bottom' && s.scrollHeight - s.scrollTop - s.clientHeight < 2,
+        rows = []
+      if (!end && s.scrollTop > 0)
+        for (const row of el.children) {
+          const box = row.getBoundingClientRect()
+          if (box.bottom > top && rows.push([row, box.top - top]) === 20) break
+        }
+      return { el, end, rows }
+    })
+  }
+  function keep_places(places) {
+    for (const el of root.querySelectorAll('[data-v-scroll]')) {
+      const s = scroller(el),
+        was = places.find(p => p.el === el)
+      // The browser has a way of its own to keep the place, and the two would add up.
+      s.style.overflowAnchor = 'none'
+      // A list to be kept at its bottom starts there.
+      if (was?.end || (!placed.has(el) && el.getAttribute('data-v-scroll') === 'bottom')) s.scrollTop = s.scrollHeight
+      else {
+        const kept = was?.rows.find(([row]) => el.contains(row))
+        if (kept) s.scrollTop += kept[0].getBoundingClientRect().top - topOf(s) - kept[1]
+      }
+      placed.add(el)
+    }
+  }
+  // Times as `vein.time` wrote them, in the visitor's own time zone and language.
+  const clock = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  function local_times() {
+    for (const el of root.getElementsByTagName('time')) {
+      if (!el.hasAttribute('data-v-time')) continue
+      const at = new Date(el.getAttribute('datetime'))
+      if (Number.isNaN(at.getTime())) continue
+      const said = clock.format(at)
+      if (el.textContent !== said) el.textContent = said
+    }
   }
   // What is open over the page, the newest last: elements with `@dismiss` or `aria-modal="true"`. Each has where the
   // focus was when it came, and behind that where it was for what had brought that, to go back to.
@@ -266,7 +337,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   function heard(host, n) {
     const got = read(n)
     if (!got) return // it has gone
-    const [html, id, calls, ...told] = JSON.parse(got)
+    const [html, id, calls, to, ...told] = JSON.parse(got)
     render([host, html])
     for (const m of told) send(m)
     const part = { name: host.getAttribute('data-v-c'), id }
@@ -275,6 +346,12 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       if (has.length && server) upload(c, has, part)
       else ask(part, c)
     }
+    if (to) go_to(to)
+  }
+  // Where the app's own code sends the visitor. Saves under way come first, as for a link.
+  function go_to(to) {
+    if (server) visit(to)
+    else location.assign(to)
   }
   // A component's call goes at once, so that it waits for no other, only for the saves that were made before it.
   async function ask(part, c, as = c, sent = [], from = here) {
@@ -296,6 +373,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     if (picked.length) run(FILES, JSON.stringify(picked.map(name)))
     if (run(SEND, msg, value) === MISFIT)
       console.error(`Vein: the page has no message ${msg}. A component must tell one of the page’s own.`)
+    const to = text(TO)
     render()
     if (server && run(SAVES, msg)) keep(msg, value, typing)
     for (const c of JSON.parse(text(CALLS) || '[]')) {
@@ -304,6 +382,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       else waiting.push({ call: c })
     }
     post()
+    if (to) go_to(to)
   }
 
   // The files picked on this page, by the id that stands for each in the app.
@@ -334,7 +413,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       return reply(c, null, part)
     }
     const args = c.args.map(a => items.reduce((a, i) => a.replaceAll(`"${i.file.id}"`, `"${i.to}"`), a))
-    if (part) return ask(part, c, { ...c, args }, items.map(i => i.to), path)
+    if (part)
+      return ask(
+        part,
+        c,
+        { ...c, args },
+        items.map(i => i.to),
+        path,
+      )
     waiting.push({ call: c, as: { ...c, args }, files: items.map(i => i.to), from: path })
     post()
   }
@@ -397,6 +483,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       return false
     }
     document.title = title
+    shown = title
     return true
   }
 
@@ -454,7 +541,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
           to = d?.to ?? to
           gone = d?.gone ?? gone
         }
-      } else if (last) document.title = last.title || document.title
+      } else if (last?.title) document.title = shown = last.title
     } while (waiting.length)
     posting = false
     for (const [msg, value] of failed) run(FAILED, msg, value)
@@ -472,12 +559,18 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   // The state of the page at `path`, or null when the server can't be reached. `broke`: the app stopped while loading it.
   // With the mark `at` of what this page has, the answer leaves out a state that is the same.
   // One that never comes counts as none: a page that waited for it would show no changes any more.
-  async function load(path, at = '') {
+  // With `away`, only the title is asked for. `refused`: the server is there and says no.
+  async function load(path, at = '', away = false) {
     try {
-      const signal = AbortSignal.timeout(20_000)
-      const r = await fetch(server.data, { signal, headers: { 'x-vein-path': path, 'x-vein-at': at, 'x-vein-by': me } })
+      const signal = AbortSignal.timeout(20_000),
+        headers = { 'x-vein-path': path, 'x-vein-at': at, 'x-vein-by': me, ...(away && { 'x-vein-away': '1' }) }
+      // A proxy that asks the visitor to sign in is there too, whether it sends elsewhere or answers with a page.
+      const r = await fetch(server.data, { signal, headers, redirect: 'manual' })
       if (r.headers.get('x-vein-broke')) return { broke: true }
-      return r.ok ? await r.json() : null
+      if (r.ok && !r.headers.get('content-type')?.includes('json')) return { refused: true }
+      if (r.ok) return await r.json()
+      // What a proxy says while the app is away.
+      return [502, 503, 504].includes(r.status) ? null : { refused: true }
     } catch {
       return null
     }
@@ -514,7 +607,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       } else if (d?.to) visit(d.to)
       // Asking again would stop the app again. Loaded whole, it shows what the app says of that.
       else if (d?.gone || d?.broke) location.reload()
-      else if (!d) {
+      else if (!d || d.refused) {
         behind = true
         const next = Math.min(pause * 2, 30_000)
         // News means that the server is there, so it ends the wait.
@@ -544,6 +637,33 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     }
   }
 
+  // A tab out of sight hears nothing. With `data-v-away` on its page, it asks for the title once a minute, so that the
+  // title can show that something is new; the rest it catches up on when it is back.
+  let shown = document.title,
+    peeking = 0,
+    peeked = false
+  function peek() {
+    clearTimeout(peeking)
+    if (!server) return
+    if (document.visibilityState !== 'hidden') {
+      if (peeked) document.title = shown
+      peeked = false
+      return
+    }
+    peeking = setTimeout(async () => {
+      if (root.querySelector('[data-v-away]')) {
+        const path = here,
+          d = await load(path, '', true)
+        if (document.visibilityState !== 'hidden') return
+        if (path === here && d?.title) {
+          document.title = d.title
+          peeked = true
+        }
+      }
+      peek()
+    }, 60_000)
+  }
+
   function stay() {
     leaving = false
     going()
@@ -562,6 +682,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     render()
   }
   async function visit(href, y, hops = 0) {
+    if (new URL(href, location.href).origin !== location.origin) return location.assign(href)
     const mine = ++asked
     const url = new URL(href, location.href),
       path = url.pathname + url.search
@@ -573,8 +694,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       const ok = await saved()
       if (mine !== asked) return
       if (!ok && y === undefined) return stay()
-      d = await load(path)
-      if (mine !== asked) return
+      // While the server is away, this page stays and asks again: the browser's own error page would not come back.
+      for (let pause = 500; ; pause = Math.min(pause * 2, 5000)) {
+        d = await load(path)
+        if (mine !== asked) return
+        if (d) break
+        await new Promise(go => setTimeout(go, pause))
+        if (mine !== asked) return
+      }
     } while (posting)
     if (d?.to && hops < 10) return visit(d.to, y, hops + 1)
     if (d?.kept == null) {
@@ -601,8 +728,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     const taken = fill(VISIT, d) && render()
     // The page may draw as before, and then nothing has asked for its components again.
     parts()
+    local_times()
     listen()
     scrollTo(0, y ?? 0)
+    // On a page newly opened, a list kept at its bottom starts there, also one the window scrolls.
+    if (y === undefined) {
+      placed = new WeakSet()
+      keep_places([])
+    }
     // The title takes the focus, so that a screen reader says where this is, unless the page has a field for it. On a
     // touch screen that field would bring up the keyboard over a page nobody has read yet.
     const h = root.querySelector('h1')
@@ -611,6 +744,23 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       h.focus({ preventScroll: true, focusVisible: false })
     }
   }
+  // While the next page is on its way, this one takes no typing and no clicks: they would be lost with it. Links
+  // still work, as the last page asked for wins.
+  const CONTROLS = 'input, textarea, select, button, label, summary, [contenteditable], [data-v-click], [data-v-reorder]'
+  const MOVES = ['Tab', 'PageUp', 'PageDown', 'Home', 'End']
+  for (const type of ['click', 'beforeinput', 'keydown', 'submit', 'pointerdown'])
+    root.addEventListener(
+      type,
+      ev => {
+        if (!leaving || ev.target.closest?.('a[href]')) return
+        const control = ev.target.closest?.(CONTROLS)
+        if (type === 'keydown' && (ev.ctrlKey || ev.metaKey || ev.altKey || MOVES.includes(ev.key) || !control)) return
+        if (type === 'pointerdown' && !control) return
+        ev.preventDefault()
+        ev.stopPropagation()
+      },
+      true,
+    )
   if (server) {
     addEventListener('popstate', ev => visit(location.href, ev.state?.y ?? 0))
     root.addEventListener('click', ev => {
@@ -642,8 +792,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         const msg = el.getAttribute(name),
           value = type === 'keydown' && name !== key ? ev.key : (from[0]?.value ?? ''),
           host = owner(el)
+        if (type === 'click' && el.matches(PRESSED)) clicked = el
         if (host) tell(host, msg, value, picked)
         else send(msg, value, type === 'input', picked)
+        clicked = null
         // So that picking the same file again is a change too. One in a form stays for the form to send.
         if (type === 'change' && picked.length && !ev.target.form?.closest('[data-v-submit]')) ev.target.value = ''
         return
@@ -725,15 +877,34 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         ])
   }
   render()
+  // What was clicked and sent before now, in order, each with what had been typed by then.
+  const typed = new Map()
+  const retype = (el, value) => {
+    if (!el.isConnected || typed.get(el) === value) return false
+    typed.set(el, value)
+    el.value = value
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    return true
+  }
+  for (const { el, how, by, typed: fields } of (server && window.veinHeld?.()) || []) {
+    for (const field of fields) retype(...field)
+    if (!el.isConnected) continue
+    // It was ticked at once: from how it was before, the click ends on what the visitor saw.
+    if (how === 'tick') el.checked = !by
+    if (how === 'click' || how === 'tick') el.click()
+    else if (how === 'submit') el.requestSubmit(by?.isConnected ? by : undefined)
+    else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  }
   for (const [el, value, caret] of early)
     if (el.isConnected && el.type === 'file') el.dispatchEvent(new Event('change', { bubbles: true }))
-    else if (el.isConnected) {
-      el.value = value
-      el.dispatchEvent(new Event('input', { bubbles: true }))
-      if (caret) el.setSelectionRange(...caret)
+    else {
+      retype(el, value)
+      if (caret && el.isConnected && el.value === value) el.setSelectionRange(...caret)
     }
   listen()
+  peek()
   document.addEventListener('visibilitychange', listen)
+  document.addEventListener('visibilitychange', peek)
   addEventListener('pagehide', () => line?.close())
   addEventListener('pageshow', ev => ev.persisted && listen())
   return { send: (msg, value) => send(JSON.stringify(msg), value) }
@@ -842,7 +1013,8 @@ const slot_of = host => [...host.getElementsByTagName('vein-s')].find(s => s.get
 const keyOf = n =>
   n.nodeType !== 1
     ? null
-    : (n.getAttribute('data-v-key') ?? (n.nodeName === 'VEIN-C' ? `\0${n.getAttribute('data-v-c')}` : n.nodeName === 'VEIN-S' ? '\x01' : null))
+    : (n.getAttribute('data-v-key') ??
+      (n.nodeName === 'VEIN-C' ? `\0${n.getAttribute('data-v-c')}` : n.nodeName === 'VEIN-S' ? '\x01' : null))
 // JSX's rule: whitespace that spans a line break is layout of the source, not content.
 const layout = s => s.includes('\n') && !s.trim()
 const blank = n => n.nodeType === 3 && layout(n.data)
@@ -853,6 +1025,14 @@ let fresh = null,
   lists = null,
   lost = false,
   drawn = []
+// The element whose click is being answered, and the new one that has taken its place, if one had to.
+let clicked = null,
+  swapped = null
+// A button is told by what it does. The one that was clicked is never made into another: the click isn't over, and the
+// browser would go on to do what the other one does.
+const PRESSED = 'button, a, [role="button"], input[type="button"], input[type="submit"], input[type="reset"]'
+const another = (have, want) =>
+  have.nodeName !== want.nodeName || ['data-v-click', 'type'].some(a => have.getAttribute(a) !== want.getAttribute(a))
 
 // A row sent as its values is one of a shape: the fixed text of its HTML, with a value between each two parts. The
 // browser parses a shape once, and after that a row is a copy of it, or the element it already is, with its texts and
@@ -1081,6 +1261,15 @@ function children(from, to) {
     else {
       have = at
       while (have && keyOf(have) !== null) have = have.nextSibling
+      if (have && have === clicked && another(have, want)) {
+        if (at === have) at = have.nextSibling
+        have.remove()
+        have = at
+        while (have && keyOf(have) !== null) have = have.nextSibling
+        // What followed it, moved up; anything else is new here.
+        if (have && another(have, want)) have = null
+        if (want.nodeType === 1 && want.matches(PRESSED)) swapped = { to: have ?? want, moved: !!have }
+      }
     }
     if (!have || have.nodeName !== want.nodeName) {
       strip(want)

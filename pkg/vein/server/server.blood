@@ -120,10 +120,57 @@ pub fn head(d: Drawn) -> html.Html {
     """
 }
 
+/// Holds on to what a visitor clicks and sends in the moment before the script that takes the page over has arrived;
+/// `bridge.js` then does it. A form with an `action` of its own is left to the browser, and a box is ticked at once, so
+/// that such a form sends it as it is.
+fn early() -> html.Html {
+    html"""
+    <script>
+    (() => {
+      const held = [],
+        inside = el => el instanceof Element && document.getElementById('app')?.contains(el),
+        up = (el, name) => {
+          for (; inside(el); el = el.parentElement) if (el.hasAttribute(name)) return el
+        },
+        typed = () => [...document.querySelectorAll('#app input, #app textarea')].filter(f => f.type !== 'file' && f.value !== f.defaultValue).map(f => [f, f.value]),
+        own = el => el.form?.hasAttribute('action'),
+        keep = (ev, el, how, by) => {
+          ev.preventDefault()
+          held.push({ el, how, by, typed: typed() })
+        },
+        on = {
+          click(ev) {
+            if (!inside(ev.target) || ev.target.closest('a[href]')) return
+            const el = ev.target.closest('button, input, summary, [data-v-click]')
+            if (!el) return
+            const box = el.type === 'checkbox' || el.type === 'radio'
+            if (box) {
+              if (['data-v-click', 'data-v-change', 'data-v-input'].some(name => up(el, name))) held.push({ el, how: 'tick', by: el.checked, typed: typed() })
+            } else if (up(el, 'data-v-click') && !(own(el) && el.type === 'submit')) keep(ev, el, 'click')
+          },
+          submit(ev) {
+            if (!ev.target.hasAttribute('action') && up(ev.target, 'data-v-submit')) keep(ev, ev.target, 'submit', ev.submitter)
+          },
+          keydown(ev) {
+            if (ev.key !== 'Enter' || ev.isComposing || ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return
+            if (up(ev.target, 'data-v-keydown.enter') && !(own(ev.target) && ev.target.nodeName === 'INPUT')) keep(ev, ev.target, 'keydown')
+          },
+        }
+      for (const type in on) addEventListener(type, on[type], true)
+      window.veinHeld = () => {
+        for (const type in on) removeEventListener(type, on[type], true)
+        return held
+      }
+    })()
+    </script>
+    """
+}
+
 /// The page itself, for the `<body>`, and the state and script that take it over in the browser.
 pub fn app(d: Drawn) -> html.Html {
     if d.kept.is_empty() { return html"<main id=\"app\">${d.body}</main>" }
     html"""
+    ${early()}
     <main id="app">${d.body}</main>
     <script type="application/json" id="vein-kept">${html.json(d.kept)}</script>
     <script type="module" src="/_vein/files/start.js"></script>
@@ -226,7 +273,9 @@ fn state(req: http.Request, at: str, mut visit: vein.Visit, answer: Option<vein.
 fn data(req: http.Request, origin: str) -> http.Response needs { Backend, Lines } {
     let at = req.header("x-vein-path") ?? "/"
     let visit = visit_of(req, origin, at)
-    let .Some(d) = state(req, at, mut visit, .None, true) else { return http.Response.status(500) }
+    // A tab out of sight wants the title, and no state.
+    visit.away = req.header("x-vein-away") is .Some(_)
+    let .Some(d) = state(req, at, mut visit, .None, !visit.away) else { return http.Response.status(500) }
     if !visit.changes.is_empty() { Lines.tell(visit.changes, by(req)) }
     // A page that has all of this already says so.
     if d.kept is .Some(kept) {

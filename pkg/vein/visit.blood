@@ -21,6 +21,9 @@ pub struct Visit {
     pub to: Option<str> = .None
     /// The browser shows this page already and needs only its state, so nothing has to be drawn.
     pub bare: bool = false
+    /// A tab that is out of sight asks only for the page's title, for `data-v-away`: nobody is reading, so mark nothing
+    /// as read.
+    pub away: bool = false
     /// What the page shows, by names the app makes up, and what has changed: see [[Visit.watch]] and [[Visit.changed]].
     pub watching: Vec<str> = []
     pub changes: Vec<str> = []
@@ -71,9 +74,12 @@ pub fn Visit.clear_cookie(mut v: Visit, name: str) { v.set_cookie(name, "", .Som
 
 /// Sends the browser to another address of this site. Anything that would leave it goes to the start page
 /// instead, so an address taken from a request can't lead a visitor elsewhere.
-pub fn Visit.redirect(mut v: Visit, path: str) {
+pub fn Visit.redirect(mut v: Visit, path: str) { v.to = .Some(own_path(path)) }
+
+/// `path`, if it is an address of this site, and else the start page's.
+fn own_path(path: str) -> str {
     let ours = path.starts_with("/") && !path.starts_with("//") && !path.contains("\\")
     let clean = ours
     for i in 0..path.len() { if path.byte(i) < 33 || path.byte(i) > 126 { clean = false } }
-    v.to = .Some(if clean { path.clone() } else { "/" })
+    if clean { path.clone() } else { "/" }
 }

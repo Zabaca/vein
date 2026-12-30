@@ -298,7 +298,7 @@ priv fn plain(name: str) -> bool {
     let bytes: [u8] = name
     for c in bytes { if c == ':' || (c >= 'A' && c <= 'Z') { return false } }
     if name.starts_with("data-") { return !name.starts_with("data-on") && !name.starts_with("data-hx-on") }
-    name.starts_with("aria-") || among(name, ["class", "id", "title", "alt", "value", "name", "placeholder"])
+    name.starts_with("aria-") || among(name, ["class", "id", "title", "alt", "value", "name", "placeholder", "datetime"])
 }
 
 priv fn among(name: str, all: [str]) -> bool {

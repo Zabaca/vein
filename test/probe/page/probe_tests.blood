@@ -40,7 +40,7 @@ test "it tells the page the message the page handed over" {
     let _ = ask(app, 17, "a", menu("A"))
     let answer = send(app, "a", menubox.Msg.Pick(0))
     let got = std.json.decode<Vec<str>>(answer) catch { _ => [] }
-    assert got[3] == std.json.encode(Msg.Chose("A"))
+    assert got[4] == std.json.encode(Msg.Chose("A"))
 }
 
 test "a message for a component that has gone is dropped" {

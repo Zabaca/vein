@@ -87,6 +87,8 @@ pub struct Part<O> {
     priv call: Option<(str, str)> = .None
     /// What it asks of the server now.
     priv calls: Vec<Call> = []
+    /// Where it sends the visitor, or empty.
+    priv to: str = ""
     /// Lets the state go.
     priv drop: bool = false
     priv claimed: u64 = 0
@@ -131,6 +133,7 @@ pub fn has<C: Component<P, M, O, R> + std.Storable, P: std.Json, M: Msg + std.Js
                 }
             }
             part.told = page.told.clone()
+            part.to = ev.to ?? ""
         } catch { _ => () }
     }
     if part.call is .Some(ended) {
@@ -230,12 +233,12 @@ fn answered<O: std.Json>(mut all: Vec<Mounted>, name: str, id: str, call: str, a
     .Some(asked(mut all, i, move part, parts))
 }
 
-/// Its HTML, its number, what it asks of the server, and what it tells the page.
+/// Its HTML, its number, what it asks of the server, where it sends the visitor, and what it tells the page.
 fn asked<O: std.Json>(mut all: Vec<Mounted>, i: u64, move part: Part<O>, parts: (mut Part<O>) -> ()) -> Vec<str> {
     let p = move part
     parts(mut p)
     if p.state is .Some(s) { all[i].state = s }
-    let out: Vec<str> = [p.html.clone(), "${all[i].id}", std.json.encode(p.calls)]
+    let out: Vec<str> = [p.html.clone(), "${all[i].id}", std.json.encode(p.calls), p.to.clone()]
     for told in p.told { out.push(told.clone()) }
     out
 }

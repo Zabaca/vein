@@ -84,6 +84,7 @@ const together = [
   ['rows.mjs'],
   ['sockets.mjs'],
   ['probe.mjs'],
+  ['expected.mjs'],
   ['components.mjs'],
   ['dialogs.mjs'],
 ]

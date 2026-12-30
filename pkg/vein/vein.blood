@@ -14,7 +14,43 @@ pub struct Event {
     pub files: Vec<File> = []
     /// Server functions to call once the message is done; an app adds them with `Api.Ask.<function>`.
     pub calls: Vec<Call> = []
+    /// Where [[Event.visit]] sends the visitor.
+    pub to: Option<str> = .None
 }
+
+/// Sends the visitor to another page of the app once the message is done, as a link would: `ev.visit("/done")`. A
+/// message that saves goes there once it is saved, and stays if that fails. Anything that would leave the site goes
+/// to the start page instead.
+pub fn Event.visit(mut ev: Event, path: str) { ev.to = .Some(own_path(path)) }
+
+/// A time, in seconds since 1970, as `${vein.time(t)}`: the server writes it in UTC, and the browser then in the
+/// visitor's own time zone and language.
+pub fn time(seconds: i64) -> html.Html {
+    let days = seconds / 86400
+    let rest = seconds % 86400
+    if rest < 0 { days -= 1; rest += 86400 }
+    // The days counted from 1 March of year 0, in turns of 400 years (146097 days).
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    let clock = "${two(rest / 3600)}:${two(rest / 60 % 60)}"
+    let at = "$year-${two(month)}-${two(day)}T$clock:${two(rest % 60)}Z"
+    let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let name: str = "Jan"
+    for i in 0..names.len() { if "${i + 1}" == "$month" { name = names[i].clone() } }
+    let shown = "$day $name $year, $clock UTC"
+    vein"""
+    <time datetime="$at" data-v-time>$shown</time>
+    """
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// Sends `msg` when `event` fires on the element: `<button ${vein.on("click", Msg.Add)}>`.
 pub fn on<M: std.Json>(event: str, msg: M) -> html.Attr {
@@ -44,6 +80,7 @@ pub struct App<S> {
     /// For the next message.
     priv files: Vec<File> = []
     priv text: str = ""
+    priv to: str = ""
     priv parts: Vec<Mounted> = []
     /// How many components have been started.
     priv mounted: u64 = 0

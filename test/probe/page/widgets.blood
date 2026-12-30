@@ -96,3 +96,21 @@ impl vein.Component<str, SearchMsg, Msg, Api.Reply> for Search {
         }
     }
 }
+
+@derive(std.Json, vein.Msg)
+pub enum LeaverMsg { Leave }
+
+/// A component that sends the visitor elsewhere.
+pub struct Leaver {}
+
+impl vein.Component<u64, LeaverMsg, Msg> for Leaver {
+    fn start(p: u64) -> Leaver { Leaver {} }
+
+    fn draw(c: Leaver, p: u64) -> html.Html {
+        vein"""
+        <button @click=${LeaverMsg.Leave}>Part</button>
+        """
+    }
+
+    fn on(mut c: Leaver, p: u64, move msg: LeaverMsg, mut ev: vein.Event, mut page: vein.Tell<Msg>) { ev.visit("/write") }
+}

@@ -2,7 +2,7 @@
 namespace probe
 
 @derive(std.Json, vein.Msg, Eq, Show)
-pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, @vein.Msg(save: true) Save }
+pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, Draft, Add, Count, Tick, Above, Below, Edit, Edited, Start, Sent, Go, @vein.Msg(save: true) Leave, @vein.Msg(save: true) Save }
 
 @derive(std.Json, Eq, Show)
 pub enum Page {
@@ -23,6 +23,8 @@ pub enum Page {
     Parts
     /// A dialog with the page's form in it, and two fields that ask the server.
     Dialogs
+    /// What a visitor expects of any page: see `expected.mjs`.
+    Expected
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -34,6 +36,7 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/me" { return .Some(Page.Me) }
     if path == "/parts" { return .Some(Page.Parts) }
     if path == "/dialogs" { return .Some(Page.Dialogs) }
+    if path == "/expected" { return .Some(Page.Expected) }
     if path == "/boom" { return .Some(Page.Boom) }
     .None
 }
@@ -143,6 +146,16 @@ pub struct Model {
     /// What the form in the dialog holds, and how often it has been saved.
     name: str = "Ada"
     renames: u64 = 0
+    draft: str = ""
+    added: Vec<str> = []
+    counted: u64 = 0
+    ticked: bool = false
+    /// Rows added above and below the two scrolled lists.
+    above: u64 = 0
+    below: u64 = 0
+    editing: bool = false
+    started: bool = false
+    sent: u64 = 0
     /// With any, the page is a list of these.
     rows: Vec<Odd> = []
 }
@@ -160,10 +173,66 @@ impl vein.Row for Line {
     }
 }
 
+/// A row with a time in it.
+@derive(Eq, Hash)
+struct When { id: u64, at: i64 }
+
+impl vein.Row for When {
+    fn draw(w: When) -> html.Html {
+        vein"""
+        <li ${vein.key("${w.id}")}>${vein.time(w.at)}</li>
+        """
+    }
+}
+
+/// Two lists that scroll, a field that goes, a button that goes and times.
+fn expected(m: Model, mut page: vein.Page) -> html.Html {
+    let added = std.text.join(m.added, "; ")
+    let kept: Vec<html.Html> = []
+    for i in (100 - m.above)..(130 + m.below) {
+        kept.push(vein"""
+            <li ${vein.key("${i}")}>Line ${"${i}"}</li>
+            """)
+    }
+    let ends: Vec<html.Html> = []
+    for i in 0..(30 + m.below) {
+        ends.push(vein"""
+            <li ${vein.key("${i}")}>Said ${"${i}"}</li>
+            """)
+    }
+    let times: Vec<When> = []
+    for i in 0..2u64 { times.push(When { id: i, at: 1790000000 + (if i == 0 { 0 } else { 86400 * m.below.to_i64() }) }) }
+    let field = if m.editing {
+        vein"""
+        <input autofocus aria-label="Edit" @keydown.enter=${Msg.Edited}>
+        """
+    } else { html.Html.empty() }
+    let start = if m.started { html.Html.empty() } else {
+        vein"""
+        <button type="button" @click=${Msg.Start}>Start</button>
+        """
+    }
+    vein"""
+    <div><h1>Expected</h1>
+    <form @submit=${Msg.Add}><input aria-label="Add" value="${m.draft}" @input=${Msg.Draft}></form>
+    <p id="added">$added</p>
+    <button @click=${Msg.Count}>Count</button> <b id="counted">${"${m.counted}"}</b>
+    <label><input type="checkbox" ${html.flag("checked", m.ticked)} @change=${Msg.Tick}> Tick</label> <b id="ticked">${"${m.ticked}"}</b>
+    <button @click=${Msg.Above}>Above</button> <button @click=${Msg.Below}>Below</button>
+    <ul id="kept" data-v-scroll style="height:100px;overflow:auto">$kept</ul>
+    <ul id="ends" data-v-scroll="bottom" style="height:100px;overflow:auto">$ends</ul>
+    <section><button @click=${Msg.Edit}>Edit</button>$field<input aria-label="Next" data-v-focus></section>
+    <form @submit=${Msg.Sent}>$start<button>Send</button></form> <b id="sent">${"${m.sent}"}</b>
+    <p><button @click=${Msg.Go}>Go</button> <button @click=${Msg.Leave}>Leave</button> ${vein.put("leaver", Leaver {}, 0u64)}</p>
+    <p id="when">${vein.time(1790000000)}</p><ul id="times">${page.each("times", move times)}</ul></div>
+    """
+}
+
 impl vein.Program<Msg, Api.Reply> for Model {
     fn start() -> Model { Model {} }
 
-    fn title(m: Model) -> str { "Probe" }
+    // How much has been said, for a tab out of sight to show.
+    fn title(m: Model) -> str { if m.page == Page.X && !m.said.is_empty() { "Probe (${m.said.len()})" } else { "Probe" } }
 
     fn draw(m: Model, mut page: vein.Page) -> html.Html {
         if !m.rows.is_empty() {
@@ -191,7 +260,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Page.X | Page.Y => {
                 let lines = std.text.join(m.said, "; ")
                 vein"""
-                <ul><h1>Said</h1><li id="said">$lines</li>
+                <ul data-v-away><h1>Said</h1><li id="said">$lines</li>
                 <li><button @click=${Msg.Peek}>Peek</button> <button @click=${Msg.Poke}>Poke</button></li></ul>
                 """
             }
@@ -227,6 +296,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
                 <p id="chosen">${m.chosen}</p> <p id="name">${m.name}</p> <button>Elsewhere</button></aside>
                 """
             }
+            Page.Expected => expected(m, mut page)
             Page.Boom => vein"""
                 <article><h1>Boom</h1></article>
                 """
@@ -260,6 +330,21 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.Swap => m.swapped = !m.swapped
             Msg.Named => m.name = ev.value.clone()
             Msg.Rename => m.renames += 1
+            Msg.Draft => m.draft = ev.value.clone()
+            Msg.Add => {
+                m.added.push(m.draft.clone())
+                m.draft = ""
+            }
+            Msg.Count => m.counted += 1
+            Msg.Tick => m.ticked = !m.ticked
+            Msg.Above => m.above += 3
+            Msg.Below => m.below += 3
+            Msg.Edit => m.editing = true
+            Msg.Edited => m.editing = false
+            Msg.Start => m.started = true
+            Msg.Sent => m.sent += 1
+            Msg.Go => ev.visit("/plain")
+            Msg.Leave => ev.visit("/x")
             // Only the server keeps something, so what it answers is new to the page.
             Msg.Save => ()
             Msg.Rows => m.rows = std.json.decode<Vec<Odd>>(ev.value) catch { _ => return }
@@ -283,6 +368,7 @@ fn answer(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 {
         vein.has(mut part, menubox.Menu {})
         vein.has(mut part, Dialog {})
         vein.has(mut part, Search {})
+        vein.has(mut part, Leaver {})
     }
 }
 

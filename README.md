@@ -51,6 +51,28 @@ pub fn root() {}
 
 `draw` turns the state into HTML. `@click`, `@input` and the other events name a message, and `on` changes the state when one arrives. `@keydown.enter` takes over that key and leaves Shift and Enter alone, for a box that sends on Enter. [`web/bridge.js`](web/bridge.js) patches the page to match, keeping focus, the caret and the elements that stayed.
 
+## What a visitor expects
+
+These work by themselves, in every app:
+
+- **The first moment.** A click, Enter or a sent form that comes before the page's script has arrived is held, and done when it has. A form with an `action` of its own goes to the server as it always did. This takes a few lines of script in the page, which `vein.server.app` writes: an app whose `Content-Security-Policy` refuses inline script does without it.
+- **While the next page loads**, the one being left takes no typing and no clicks, which would be lost with it. Links still work.
+- **A server that is away.** A link followed then leaves the page as it is, and goes there once the server is back.
+- **A button that goes away** when clicked is never turned into its neighbour by that click.
+
+These take one line, or one attribute:
+
+| What | Write |
+|---|---|
+| Send the visitor to another page after a message, from a page or a component | `ev.visit("/done")` in `on`. With a message that saves, they go once it is saved, and stay if that fails. A server function sends them with `visit.redirect("/done")` |
+| Keep the place in a scrolled list when rows come above | `<ul data-v-scroll>`, with a `vein.key` on each row |
+| Keep a list at its bottom while it is there, as a chat | `<ul data-v-scroll="bottom">`. It also starts there |
+| Say where the focus goes when what has it goes away | `data-v-focus` on the field to take it, or on an element around it. The nearest one counts |
+| Show in the title of a background tab that something is new | `data-v-away` on an element of the page, and a `title` that says so, such as `Inbox (3)` |
+| Show a time in the visitor's own time zone and language | `${vein.time(seconds)}`, in seconds since 1970. It is text of the page, in UTC until the script runs |
+
+A tab out of sight with `data-v-away` sends one request a minute (a browser may make it less often). The server loads the page to get its title, and answers with about 100 bytes and the title, plus headers, whether or not anything changed. The rest of the page is fetched when the tab is back in sight. While loading for such a tab, `visit.away` is set: mark nothing as read then.
+
 ## Long lists
 
 Give each row a type that holds everything it shows, and hand the rows to `page.each`:
@@ -473,7 +495,7 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 - After a save the server still reads the page's data to check that the browser has it right. If another device changed something, all of it is sent again, not only what differs, to every open page that shows it.
 - The page can't send a component a message, or give one content with more than one slot.
 - Live pages are for one server process: a second one wouldn't hear of the first one's changes.
-- If the server can't be reached, a link leads to the browser's own error page.
+- If the server can't be reached, opening or reloading a page leads to the browser's own error page. Only links followed in an open page wait for it.
 - A mistake in the app's code restarts the process it is in: [see above](#when-the-app-has-a-mistake).
 
 ## License
