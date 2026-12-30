@@ -9,10 +9,10 @@ import { rmSync } from 'fs'
 import { availableParallelism, cpus, totalmem } from 'os'
 import { resolve } from 'path'
 import { command } from '../tools/blood.mjs'
-import { answers, out, serve } from './lib.mjs'
+import { answers, out, port, serve } from './lib.mjs'
 
 const cwd = out + '/probe',
-  PORT = 27881,
+  PORT = await port(27881),
   u = `http://127.0.0.1:${PORT}/`,
   server = cwd + '/probeserver',
   before = process.env.BEFORE && resolve(process.env.BEFORE),

@@ -1,11 +1,11 @@
 // Components that hold the page's content and call the server (test/probe, /dialogs) in a real browser.
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { answers, out, serve } from './lib.mjs'
+import { answers, out, port, serve } from './lib.mjs'
 import { rmSync } from 'fs'
 
 const cwd = out + '/probe',
-  PORT = 27872,
+  PORT = await port(27872),
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {

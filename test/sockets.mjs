@@ -1,11 +1,11 @@
 // Programs connected over a WebSocket, to the test app (test/probe), also when the other end breaks the rules.
 import { connect } from 'net'
 import { command } from '../tools/blood.mjs'
-import { answers, out, serve } from './lib.mjs'
+import { answers, out, port, serve } from './lib.mjs'
 
 const cwd = out + '/probe',
-  PORT = 27861,
-  OFF = 27862,
+  PORT = await port(27861),
+  OFF = await port(27862),
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {

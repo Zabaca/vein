@@ -561,6 +561,8 @@ bun run dev
 
 A build takes about 2.5 GiB when both halves compile together, so on a machine with less than 4 GiB they take turns. `bun test/run.mjs` takes `SKIP=dev.mjs` to leave a check out, and `CHROMIUM` to use a browser you already have.
 
+However a browser check ends, the servers and browsers it started are stopped, unless it is killed with `KILL`. One whose port is already taken says so, names the port, and does not begin.
+
 It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every push to main](.github/workflows/check.yml).
 
 ## What's where

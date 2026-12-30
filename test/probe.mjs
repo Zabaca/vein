@@ -2,11 +2,11 @@
 // that one visitor never gets what is another's.
 import { chromium, devices } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { answers, out, serve } from './lib.mjs'
+import { answers, out, port, serve } from './lib.mjs'
 import { rmSync } from 'fs'
 
 const cwd = out + '/probe',
-  PORT = 27863,
+  PORT = await port(27863),
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {

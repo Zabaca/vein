@@ -8,6 +8,97 @@ if (own) {
   const launch = chromium.launch.bind(chromium)
   chromium.launch = options => launch({ executablePath: own, ...options })
 }
+// However a check ends (passed, failed, an error nothing caught, Ctrl-C or a TERM), whatever it started is stopped with
+// it: servers, the processes behind them, browsers and builds. A check killed with KILL can't, and the next one then
+// finds its port taken, which `port` says.
+process.on('exit', () => stopTree(process.pid))
+for (const [signal, number] of Object.entries({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 })) process.on(signal, () => process.exit(128 + number))
+
+const processes = () =>
+  Bun.spawnSync(['ps', '-A', '-o', 'pid=,ppid=,stat='])
+    .stdout.toString()
+    .trim()
+    .split('\n')
+    .map(line => line.trim().split(/\s+/))
+    .map(([pid, parent, state]) => ({ pid: Number(pid), parent: Number(parent), state }))
+
+/** Stops every process that `top` started, and theirs, and `top` too unless it is this one. Returns once they're gone. */
+export function stopTree(top) {
+  const held = new Set()
+  const hold = pid => {
+    if (pid === process.pid || held.has(pid)) return false
+    try {
+      process.kill(pid, 'SIGSTOP')
+    } catch {
+      return false // gone already
+    }
+    held.add(pid)
+    return true
+  }
+  hold(top)
+  // Each is held still as it is found, so that none starts another unseen. Again until there is no new one.
+  for (let more = true; more;) {
+    more = false
+    const list = processes(),
+      tree = new Set([top])
+    for (let size = 0; size < tree.size;) {
+      size = tree.size
+      for (const p of list) if (tree.has(p.parent)) tree.add(p.pid)
+    }
+    for (const pid of tree) if (hold(pid)) more = true
+  }
+  for (const pid of held)
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {}
+  // A port is free only once its process is gone. One that waits to be collected (`Z`) has let go of it.
+  for (const end = Date.now() + 2000; held.size && Date.now() < end; Bun.sleepSync(10))
+    if (!processes().some(p => held.has(p.pid) && !p.state.startsWith('Z'))) break
+}
+
+/**
+ * The port `n` that a check's server is to have, or the end of the check when something has it already: the check would
+ * talk to that instead. Call it before anything else is done.
+ */
+export async function port(n) {
+  const reached = hostname =>
+    Bun.connect({ hostname, port: n, socket: { data() {} } }).then(
+      s => (s.end(), true),
+      () => false,
+    )
+  let taken = (await reached('127.0.0.1')) || (await reached('::1'))
+  // One that listens on another of this machine's addresses.
+  for (const hostname of ['127.0.0.1', '0.0.0.0'])
+    try {
+      Bun.listen({ hostname, port: n, socket: { data() {} } }).stop(true)
+    } catch {
+      taken = true
+    }
+  if (!taken) return n
+  console.log(
+    `FAIL port ${n} is already taken: something else listens there, such as a server left by an earlier run. Stop it, then run this check again.`,
+  )
+  process.exit(1)
+}
+
+/**
+ * Runs a check, `bun` with `args`, for `ms` at most. One that takes longer is told to end, and stops what it started as
+ * it does; one too stuck to do that within `grace` is stopped from here, with all of it.
+ */
+export async function limited(args, ms, { cwd, grace = 10_000 } = {}) {
+  const p = Bun.spawn(['bun', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' })
+  let force
+  const stop = setTimeout(() => {
+    console.error(args.join(' ') + ' took too long')
+    p.kill()
+    force = setTimeout(() => stopTree(p.pid), grace)
+  }, ms)
+  const said = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
+  const code = await p.exited
+  clearTimeout(stop)
+  clearTimeout(force)
+  return { code, text: said.join('').trim() }
+}
 // The status for a request that reached this machine under `host`.
 export const as = (host, url, more) => fetch(url, { ...more, headers: { ...more?.headers, host } }).then(r => r.status)
 export const out = join(root, 'test-out')

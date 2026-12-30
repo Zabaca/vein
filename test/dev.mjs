@@ -1,10 +1,10 @@
 // Dev mode, on a copy of this repository so the edits it makes stay out of yours.
 import { chromium } from 'playwright'
 import { root, short } from '../tools/blood.mjs'
-import { answers, as, out, serve } from './lib.mjs'
+import { answers, as, out, port, serve } from './lib.mjs'
 import { cpSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 const W = out + '/dev',
-  PORT = 27812,
+  PORT = await port(27812),
   u = `http://127.0.0.1:${PORT}/`
 rmSync(W, { recursive: true, force: true })
 mkdirSync(W, { recursive: true })

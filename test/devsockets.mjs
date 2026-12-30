@@ -2,10 +2,10 @@
 // that nothing it builds stays in yours.
 import { cpSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { root } from '../tools/blood.mjs'
-import { answers, out, serve } from './lib.mjs'
+import { answers, out, port, serve } from './lib.mjs'
 
 const W = out + '/devsockets',
-  PORT = 27864,
+  PORT = await port(27864),
   u = `http://127.0.0.1:${PORT}/`
 rmSync(W, { recursive: true, force: true })
 mkdirSync(W, { recursive: true })

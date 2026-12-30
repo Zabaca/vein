@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { availableParallelism } from 'os'
 import { join } from 'path'
 import { halves, native, root, wasm } from '../tools/blood.mjs'
-import { out } from './lib.mjs'
+import { limited, out } from './lib.mjs'
 
 rmSync(out, { recursive: true, force: true })
 const page = join(out, 'static'),
@@ -60,14 +60,11 @@ if (!start.includes(", live: '/_vein/live'")) throw Error('start.js has changed'
 writeFileSync(join(still, 'start.js'), start.replace(", live: '/_vein/live'", ''))
 
 async function check(...args) {
-  const p = Bun.spawn(['bun', ...args], { cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe' })
   // One that hangs says how far it came. Those of dev mode and a new app get longer: they build for themselves.
   const limit = ['dev.mjs', 'devsockets.mjs', 'new.mjs'].includes(args[0]) ? 900_000 : 300_000
-  const stop = setTimeout(() => (console.error(args.join(' ') + ' took too long'), p.kill()), limit)
-  const text = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text())
-  console.log(`\n${args.join(' ')}\n${text.trim()}`)
-  clearTimeout(stop)
-  return await p.exited
+  const { code, text } = await limited(args, limit, { cwd: import.meta.dir })
+  console.log(`\n${args.join(' ')}\n${text}`)
+  return code
 }
 let failed = 0
 const together = [
@@ -88,6 +85,7 @@ const together = [
   ['components.mjs'],
   ['dialogs.mjs'],
   ['test', './waiting.test.mjs'],
+  ['test', './leftovers.test.mjs'],
 ]
 // SKIP names checks to leave out, such as SKIP=dev.mjs.
 const skip = (process.env.SKIP ?? '').split(',')

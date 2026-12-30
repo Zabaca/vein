@@ -2,10 +2,10 @@
 import { rmSync } from 'fs'
 import { chromium } from 'playwright'
 import { command } from '../tools/blood.mjs'
-import { answers, as, out, serve } from './lib.mjs'
+import { answers, as, out, port, serve } from './lib.mjs'
 
 const cwd = out + '/server',
-  PORT = 27856,
+  PORT = await port(27856),
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0,
   srv

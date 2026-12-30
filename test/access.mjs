@@ -3,10 +3,10 @@ import { rmSync } from 'fs'
 import { connect } from 'net'
 import { networkInterfaces } from 'os'
 import { command } from '../tools/blood.mjs'
-import { answers, as, out, serve } from './lib.mjs'
+import { answers, as, out, port, serve } from './lib.mjs'
 
 const cwd = out + '/server',
-  PORT = 27854,
+  PORT = await port(27854),
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {

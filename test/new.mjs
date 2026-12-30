@@ -6,14 +6,15 @@ import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { chromium } from 'playwright'
 import { command, root, short } from '../tools/blood.mjs'
-import { answers, out, serve } from './lib.mjs'
+import { answers, out, port, serve } from './lib.mjs'
 
 const tmp = mkdtempSync(join(tmpdir(), 'vein-new-')),
   vein = join(tmp, 'vein'),
   home = join(tmp, 'empty'),
   app = join(home, 'my-app'),
-  PORT = 27813,
-  DEV = 27814,
+  PORT = await port(27813),
+  DEV = await port(27814),
+  REFUSED = await port(27815),
   // The Blood packages of a repository on this disk are taken only when asked for.
   env = { ...process.env, VEIN_REPO: `file://${vein}`, BLOOD_PKG_ALLOW_LOCAL: '1' }
 // The app's own tests look for their browser where this check does.
@@ -166,7 +167,7 @@ try {
     manifest = join(app, 'server/package.blood')
   writeFileSync(manifest, readFileSync(manifest, 'utf8').replaceAll(commit, other))
   for (const script of ['build', 'dev']) {
-    const r = await run(['bun', 'run', script, ...(script === 'dev' ? ['--port', String(DEV + 1)] : [])], app)
+    const r = await run(['bun', 'run', script, ...(script === 'dev' ? ['--port', String(REFUSED)] : [])], app)
     ok(
       `vein ${script}: an app that names another Vein is refused`,
       r.code !== 0 && r.text.includes('Two versions of Vein') && r.text.includes(other.slice(0, 12)),

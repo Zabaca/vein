@@ -3,10 +3,10 @@
 import { chromium } from 'playwright'
 import { rmSync } from 'fs'
 import { command } from '../tools/blood.mjs'
-import { answers, out, serve } from './lib.mjs'
+import { answers, out, port, serve } from './lib.mjs'
 
 const cwd = out + '/probe',
-  PORT = 27871,
+  PORT = await port(27871),
   u = `http://127.0.0.1:${PORT}/`,
   args = [...command('./probeserver'), String(PORT), 'mistakes.db', 'files']
 let bad = 0
@@ -25,8 +25,6 @@ const gone = async (ms = 2000) => {
   for (const end = Date.now() + ms; running().length && Date.now() < end;) await Bun.sleep(20)
   return !running().length
 }
-Bun.spawnSync(['pkill', '-9', '-f', `probeserver ${PORT} `]) // left by a run that crashed
-await gone()
 for (const x of ['', '-wal', '-shm']) rmSync(cwd + '/mistakes.db' + x, { force: true })
 
 let srv = serve(args, { cwd })
