@@ -457,13 +457,15 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     run(REPLY, JSON.stringify(c), got)
     render()
   }
-  // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice.
+  // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice. The
+  // browser may send it again by itself when the server stops under it: by its id, a save then runs only once.
+  let tries = 0
   async function hit(url, body, by = me) {
     try {
       const r = await fetch(url, {
         method: 'POST',
         keepalive: true,
-        headers: { 'content-type': 'application/json', 'x-vein-by': by },
+        headers: { 'content-type': 'application/json', 'x-vein-by': by, 'x-vein-try': `${me}.${++tries}` },
         body: JSON.stringify(body),
       })
       return r.ok ? await r.json() : null
@@ -545,10 +547,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         const d = await load(here)
         if (waiting.length) continue // the page has moved on since: ask again after that
         if (d?.kept) fill(RESTORE, d)
-        else if (d?.broke) behind = true
+        else if (!d) behind = true
         else {
-          to = d?.to ?? to
-          gone = d?.gone ?? gone
+          to = d.to ?? to
+          gone = d.gone ?? gone
         }
       } else if (last?.title) document.title = shown = last.title
     } while (waiting.length)
@@ -565,7 +567,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       location.reload() // removed on another device
     else if (behind) follow()
   }
-  // The state of the page at `path`, or null when the server can't be reached. `broke`: the app stopped while loading it.
+  // The state of the page at `path`, or null when no answer came: the server can't be reached, or the app stopped.
   // With the mark `at` of what this page has, the answer leaves out a state that is the same.
   // One that never comes counts as none: a page that waited for it would show no changes any more.
   // With `away`, only the title is asked for. `refused`: the server is there and says no.
@@ -575,13 +577,21 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         headers = { 'x-vein-path': path, 'x-vein-at': at, 'x-vein-by': me, ...(away && { 'x-vein-away': '1' }) }
       // A proxy that asks the visitor to sign in is there too, whether it sends elsewhere or answers with a page.
       const r = await fetch(server.data, { signal, headers, redirect: 'manual' })
-      if (r.headers.get('x-vein-broke')) return { broke: true }
       if (r.ok && !r.headers.get('content-type')?.includes('json')) return { refused: true }
       if (r.ok) return await r.json()
       // What a proxy says while the app is away.
       return [502, 503, 504].includes(r.status) ? null : { refused: true }
     } catch {
       return null
+    }
+  }
+  // Whether the server is there at all, asked in a way that runs none of the app.
+  async function answers() {
+    try {
+      const r = await fetch(new URL('here', new URL(server.data, location)), { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+      return ![502, 503, 504].includes(r.status)
+    } catch {
+      return false
     }
   }
   const idle = [],
@@ -622,8 +632,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         behind = true
         break
       } else if (d?.to) visit(d.to)
-      // Asking again would stop the app again. Loaded whole, it shows what the app says of that.
-      else if (d?.gone || d?.broke) location.reload()
+      else if (d?.gone) location.reload()
       else if (!d || d.refused) {
         behind = true
         const next = Math.min(pause * 2, 30_000)
@@ -640,17 +649,32 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   // Only a page in sight keeps its line: a browser allows few connections to one site, and a page that comes back
   // hears at once if it missed something.
-  function listen() {
+  // How often in a row the line was refused by a server that was there: the page may be what stops the app, so it
+  // then asks ever more rarely.
+  let refusals = 0
+  function listen(there) {
     line?.close()
     line = null
     if (!server?.live || problem === '500' || document.visibilityState === 'hidden') return
     const mine = (line = new EventSource(`${server.live}?${new URLSearchParams({ page: here, by: me, at: problem ? '' : text(MARK) })}`))
     mine.onmessage = follow
+    let opened = false
+    mine.onopen = () => {
+      opened = true
+      refusals = 0
+    }
     // Opened anew rather than by the browser, which would tell the server what this page had at first and not what it
     // has now. Not all at once: every open page loses its line when a server restarts.
     mine.onerror = () => {
       mine.close()
-      setTimeout(() => line === mine && listen(), 1000 + Math.random() * 2000)
+      if (!opened && there === true) refusals++
+      setTimeout(
+        async () => {
+          const up = await answers()
+          if (line === mine) listen(up)
+        },
+        (1000 + Math.random() * 2000) * 2 ** Math.min(refusals, 4),
+      )
     }
   }
 
@@ -712,11 +736,13 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       if (mine !== asked) return
       if (!ok && y === undefined) return stay()
       // While the server is away, this page stays and asks again: the browser's own error page would not come back.
-      for (let pause = 500; ; pause = Math.min(pause * 2, 5000)) {
+      // A server that is there and twice gives nothing for this page is stopped by it: the browser shows that.
+      for (let pause = 500, there = false, cut = 0; ; pause = Math.min(pause * 2, 5000)) {
         d = await load(path)
         if (mine !== asked) return
-        if (d) break
+        if (d || (there && ++cut > 1)) break
         await new Promise(go => setTimeout(go, pause))
+        there = await answers()
         if (mine !== asked) return
       }
     } while (posting)

@@ -1,10 +1,10 @@
-// What passing each request on to the app's process costs. Run by hand, after `bun run test` has built the test app:
+// What the watching process costs beside the app's, which answers the requests. Run by hand, after `bun run test` has built the test app:
 //   bun test/bench.mjs              6 rounds
 //   ROUNDS=10 SECONDS=3 bun test/bench.mjs
 // The test app's server answers hello, one read and one write through `route`, at 1, 16 and 64 connections. As it is
 // served (two processes) and without the watching one take turns. On Linux each is run with the server held to one
 // processor and then free to use all; the load then has the other processors to itself in the first, and shares in the
-// second. BEFORE names another build of the test app, which then takes its turn too, served with its two processes.
+// second. BEFORE names another build of the test app, which then takes its turn too, served as it serves itself.
 import { rmSync } from 'fs'
 import { availableParallelism, cpus, totalmem } from 'os'
 import { resolve } from 'path'
@@ -20,6 +20,8 @@ const cwd = out + '/probe',
   SECONDS = Number(process.env.SECONDS ?? 2),
   all = availableParallelism(),
   taskset = process.platform === 'linux' && all > 1 && Bun.which('taskset')
+// Stands in for the watching process where there is none: the app's process reaches it, and it listens to nothing.
+const stand = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
 
 const request = (method, path, body = '') =>
   `${method} ${path} HTTP/1.1\r\nhost: localhost\r\n${method === 'POST' ? `content-type: text/plain\r\ncontent-length: ${body.length}\r\n` : ''}\r\n${body}`
@@ -63,18 +65,19 @@ async function load(ask, many, ms) {
   return rate
 }
 
-// `alone`: started as the app's process is, with this one to watch for, so that no second process stands before it.
+// `alone`: started as the app's process is, with this one to watch for, so that there is no second process.
 async function run(who, one) {
   for (const x of ['', '-wal', '-shm']) rmSync(cwd + '/bench.db' + x, { force: true })
   const alone = who === 'alone'
   const args = [...command(who === 'before' ? before : server), String(PORT), 'bench.db', 'files', 'no-sockets']
   const srv = serve(one ? [taskset, '-c', '0', ...args] : args, {
     cwd,
-    env: { ...process.env, ...(alone ? { VEIN_BEHIND: `${PORT}:${process.pid}` } : {}) },
+    env: { ...process.env, ...(alone ? { VEIN_WATCHED: `${stand.port}:${process.pid}` } : {}) },
   })
   await answers(srv, u + 'hello')
   const rates = {}
-  for (const [name, ask] of Object.entries(asks)) for (const many of [1, 16, 64]) rates[`${name} ${many}`] = await load(ask, many, SECONDS * 1000)
+  for (const [name, ask] of Object.entries(asks))
+    for (const many of [1, 16, 64]) rates[`${name} ${many}`] = await load(ask, many, SECONDS * 1000)
   srv.kill()
   await srv.exited
   return rates
@@ -113,3 +116,4 @@ for (const [k, v] of Object.entries(got)) {
     `${on} | ${name} | ${many} |${before ? ` ${Math.round(median(v.before))} |` : ''} ${Math.round(two)} | ${Math.round(alone)} | ${Math.round((100 * two) / alone)}%`,
   )
 }
+stand.stop(true)

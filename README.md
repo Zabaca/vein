@@ -379,12 +379,19 @@ An app that writes none of these gets plain ones. [`examples/todoserver/server.b
 
 ## When the app has a mistake
 
-Reading past the end of a list, a number below zero or a failed `assert` is a trap, and in Blood 0.0.25 a trap ends the whole program: it can't be caught for one request. So `serve` runs your program twice. The first process keeps the port and passes each request to the second, which has your app in it, and starts that one again when it stops.
+Reading past the end of a list, a number below zero or a failed `assert` is a trap, and in Blood 0.0.25 a trap ends the whole program: it can't be caught for one request. So `serve` runs your program twice. One process has your app in it, listens on the port and answers your visitors. The other only watches it, and starts it again when it stops, within a quarter of a second.
 
-- The one whose request met the mistake gets an error page (`problem` with 500), or the call fails and the app is told. What went wrong, and where, is printed each time.
-- Everyone else waits the moment it takes to start again. Their requests are then answered, and open pages stay as they are, with what is typed in them.
-- A program on a socket is cut off and has to connect again.
-- An app that stops three times in a row by itself, just after it was started, is not started again.
+**What is cut off** is everything that was being answered at that moment, for every visitor and not only the one who met the mistake:
+
+- A page being loaded doesn't arrive, and the browser says so, or one that hasn't got all its files doesn't start. Loading it again brings it. There is no error page for a trap.
+- A save or a server function fails, and the app is told, as for any that fails. The page doesn't send it again, and if the browser does so by itself, it is refused. It may have run before the app stopped.
+- A link in an open page, and a load of a page's data, are asked again by themselves. A link that the app stops at twice is left to the browser, which shows that it can't be had.
+- A program on a socket is cut off and has to connect again, and so is a file that was on its way.
+- A form or a webhook that the app answers in `route` carries no mark of its own: a browser may send one that was cut off again.
+
+**What carries on:** an open page stays as it is, with what is typed in it, and is live again within seconds. A page that stops the app just by being open asks ever more rarely. What went wrong, and where, is printed each time.
+
+An app that stops three times in a row by itself, just after it was started, is not started again: at its start, or in `tick`. Whatever runs it sees that it has ended.
 
 A failed SQL statement is not a trap. [`vein.server.SqlReasons`](#a-database) prints why it failed.
 
@@ -394,23 +401,21 @@ What it doesn't protect from:
 
 - **What the app keeps in memory is gone.** What is in the database is kept, and a transaction that was cut off leaves nothing behind.
 - **A request that loops or waits for ever** still holds up every visitor. So does one that asks the app's own address for something.
-- **A mistake anyone can reach** can be reached again and again, and each time everyone waits for the app to start.
+- **A mistake anyone can reach** can be reached again and again, and each time everyone is cut off.
 - **`main` runs in both processes**, and again at every restart. What it does before `serve` has to bear that, as a migration does.
 
-**What it costs.** Requests that reach the app are passed on over one kept connection, and answered at about half the rate of a single process or less. Static files don't pay it, as the first process serves them itself. Requests a second, with the app's process alone beside the two:
+**What it costs.** No request passes through the watching process. Requests a second, with the app's process alone beside the two:
 
 | Processors | Connections | hello | one read | one write |
 |---|---|---|---|---|
-| 1 | 1 | 1588 of 3192 (50%) | 1289 of 2663 (48%) | 1213 of 1835 (66%) |
-| 1 | 16 | 1728 of 6386 (27%) | 1569 of 4138 (38%) | 1349 of 2844 (47%) |
-| 1 | 64 | 1825 of 6099 (30%) | 1669 of 4071 (41%) | 1251 of 2588 (48%) |
-| 2 | 1 | 1639 of 3207 (51%) | 1564 of 2792 (56%) | 1118 of 2107 (53%) |
-| 2 | 16 | 2026 of 6724 (30%) | 1630 of 4668 (35%) | 1284 of 2882 (45%) |
-| 2 | 64 | 1795 of 6009 (30%) | 1648 of 4568 (36%) | 1400 of 2828 (49%) |
+| 1 | 1 | 3129 of 3639 (86%) | 2900 of 2750 (105%) | 2085 of 2074 (101%) |
+| 1 | 16 | 6488 of 6872 (94%) | 4308 of 4657 (93%) | 2900 of 3011 (96%) |
+| 1 | 64 | 6775 of 6647 (102%) | 4210 of 4438 (95%) | 2664 of 2941 (91%) |
+| 2 | 1 | 3337 of 3290 (101%) | 2657 of 2656 (100%) | 2025 of 2249 (90%) |
+| 2 | 16 | 7094 of 6769 (105%) | 4298 of 4291 (100%) | 2887 of 3082 (94%) |
+| 2 | 64 | 6870 of 7013 (98%) | 4143 of 4225 (98%) | 2867 of 2777 (103%) |
 
-The middle one of 6 rounds, on a virtual x86-64 Linux machine with 2 CPUs and 3 GB where system calls are slow, so compare the figures with each other and not their size. `bun test/bench.mjs` measures it. More than 2 processors haven't been tried.
-
-Most of the rest goes to taking requests one at a time. A process that has 16 waiting takes several each time it wakes. Here each one wakes the app's process and then the first one again, and is read and written by both. That is also what tells which request the app stopped at.
+The middle one of 6 rounds, on a virtual x86-64 Linux machine with 2 CPUs and 3 GB where system calls are slow, so compare the figures with each other and not their size. The two are the same code answering, so what differs between them is mostly chance. `bun test/bench.mjs` measures it. More than 2 processors haven't been tried.
 
 ## Where it listens
 
@@ -550,7 +555,7 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 - The page can't send a component a message, or give one content with more than one slot.
 - Live pages are for one server process: a second one wouldn't hear of the first one's changes.
 - If the server can't be reached, opening or reloading a page leads to the browser's own error page. Only links followed in an open page wait for it.
-- A mistake in the app's code restarts the process it is in: [see above](#when-the-app-has-a-mistake).
+- A mistake in the app's code restarts the app, and cuts off what it was answering: [see above](#when-the-app-has-a-mistake).
 
 ## License
 

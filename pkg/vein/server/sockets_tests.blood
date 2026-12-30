@@ -40,7 +40,7 @@ test "a connection that comes during a turn counts those the turn has, and is re
         provide { std.sys.Fs.Empty, Uploads.None, http.SseHub.None, Sockets.Kept } {
             provide { DuringTurn } {
                 provide { Lines.Open } {
-                    provide { Site("files", [], true) } {
+                    provide { Site("files", [], true, .None) } {
                         assert expected(1, "ann", 2)
                         assert Sockets.arrive(conn(1), std.os.into_raw(move server), [])
                         turn(1)
@@ -65,10 +65,10 @@ test "the 101st handshake that waits is let in like the first" {
 }
 
 test "handshakes that wait count against the limit of one and of all" {
-    provide { std.sys.Fs.Empty, Uploads.None, http.SseHub.None, Sockets.Kept } {
+    provide { std.sys.Fs.Empty, Uploads.None, http.SseHub.None, Sockets.Kept, std.sys.Net.Live } {
         provide { DuringTurn } {
             provide { Lines.Open } {
-                provide { Site("files", [], true) } {
+                provide { Site("files", [], true, .None) } {
                     assert expected(0, "ann", 2) && expected(1, "ann", 2)
                     assert !expected(2, "ann", 2)
                     assert handshake() == 503

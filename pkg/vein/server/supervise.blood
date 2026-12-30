@@ -1,96 +1,109 @@
-/// What keeps one visitor's mistake from closing the app. A trap (reading past the end of a list, a number below zero,
-/// a failed assert) ends the whole program, and Blood 0.0.25 has no way to catch one. So `serve` runs the program a
-/// second time, as a process behind this one that has the app in it. This one keeps the port, passes each request on,
-/// and starts the other again when it stops.
+/// What keeps a mistake in the app from closing it for good. A trap (reading past the end of a list, a number below
+/// zero, a failed assert) ends the whole program, and Blood 0.0.25 has no way to catch one. So `serve` runs the program
+/// a second time: that process has the app in it and listens for the visitors, and this one only watches it and starts
+/// it again when it stops. No request passes through here.
 ///
-/// Requests are passed on one at a time, which costs nothing as the app answers one at a time anyway, and tells which
-/// request the app stopped at: that one gets the error page, and those that wait go to the new process.
+/// The app's process keeps a line open to this one, on which it says three things: that it listens, when its `tick`
+/// runs, and which saves it runs. A browser sends a request again by itself when the connection it kept is closed
+/// under it, also a save that has just run. The next process is told which ones those were, and refuses them.
 ///
 /// When Blood can catch a trap for one request, this file can go.
 namespace vein.server
 
-/// Names the loopback port the app's process listens on and the one that watches it, as `port:pid`.
-const BEHIND: str = "VEIN_BEHIND"
-/// How often the watching process carries on what stays open: live pages and sockets.
-const CARRY_MS: u64 = 20
+/// Names the loopback port of the watching process and that process, as `port:pid`.
+const WATCHED: str = "VEIN_WATCHED"
+/// The saves that processes before this one ran, by the ids their pages gave them.
+const RAN: str = "VEIN_RAN"
+/// How many of those are kept: more than can be on their way at once.
+const RAN_KEPT: u64 = 200
+/// How often the watching process looks whether it was asked to stop.
+const LOOK_NS: u64 = 20_000_000
 /// How often the app's process looks whether the one watching it is still there.
 const ALONE_MS: u64 = 200
 /// The app is not started again once it has stopped this many times in a row by itself, each within [[SOON_MS]] of
 /// being started.
 const STARTS: u64 = 3
 const SOON_MS: u64 = 5000
-/// The largest answer of the app that is passed on.
-const LARGEST_ANSWER: u64 = 1_073_741_824
-const BROKE: str = "x-vein-broke"
-/// A kept connection that has been quiet this long is replaced before it is used: the app's server closes one after a
-/// minute, and a request sent into a closed one would look like one the app stopped at.
-const KEPT_MS: u64 = 5000
 
-/// The port to listen on and the process to watch, in the app's process. None in the one that watches.
-fn behind() -> Option<(u16, u64)> needs { std.sys.Env } {
-    let .Some(value) = std.sys.Env.var(BEHIND) else { return .None }
+/// What the app's process knows of the one watching it.
+struct Link {
+    pid: u64
+    /// The line to it. It stays open for as long as this process runs.
+    fd: i32
+    ran: Vec<str> = []
+}
+
+/// The process to watch and the line to it, in the app's process. None in the one that watches.
+fn watched() -> Option<Link> needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let .Some(value) = std.sys.Env.var(WATCHED) else { return .None }
     let .Some((port, pid)) = cut(value, ":") else { return .None }
     let .Some(port) = port_of(port) else { return .None }
     let pid = std.num.parse_u64(pid) catch { _ => return .None }
-    .Some((port, pid))
+    let ran: Vec<str> = []
+    for id in std.text.split(std.sys.Env.var(RAN) ?? "", ",") { if !id.is_empty() { ran.push(id.clone()) } }
+    let .Some(fd) = dial(port) else { give_up_on("can't reach the process that watches the app"); return .None }
+    .Some(Link { pid, fd: std.os.into_raw(move fd), ran })
 }
 
-/// A page that is open, and the line to the app that says when it should look again.
-struct Stream {
-    conn: http.ConnId
-    /// The request that opened it, to open it anew with.
-    ask: Vec<u8>
-    fd: i32
-    /// The end of what last came, where the next word may have started.
-    tail: str = ""
+fn tell_watcher(link: Option<Link>, line: str) needs { std.sys.Net } {
+    let .Some(l) = link else { return }
+    let text = std.bytes.Bytes.new()
+    text.push_str(line)
+    text.push_str("\n")
+    let fd = std.os.from_raw(l.fd)
+    let _ = try std.sys.Net.send(fd, text.view_of())
+    let _ = std.os.into_raw(move fd)
 }
 
-/// A program's WebSocket, passed through in both directions.
-struct Tunnel {
-    conn: http.ConnId
-    /// The program's connection; -1 until the server has handed it over.
-    out_fd: i32 = -1
-    /// The app's end.
-    app_fd: i32
-    to_app: std.bytes.Bytes = std.bytes.Bytes.new()
-    to_out: std.bytes.Bytes = std.bytes.Bytes.new()
+/// Whether this save may run: false for one that a process before this one ran. It is noted before it runs.
+fn first_time(link: Option<Link>, req: http.Request) -> bool needs { std.sys.Net } {
+    let id = req.header("x-vein-try") ?? ""
+    if link is .None || !is_id(id) { return true }
+    if link is .Some(l) { if l.ran.contains(id) { return false } }
+    tell_watcher(link, "ran $id")
+    true
 }
 
-/// The connection to the app's process that requests are passed on over, one after another, and what waits on it.
-struct Kept {
-    fd: std.os.Fd
-    poller: std.sys.Poller
-    events: Vec<std.sys.PollEvent> = []
-    used_ms: u64 = 0
+/// Small letters, digits and `.`, as `bridge.js` makes them: nothing that could say more on the line.
+fn is_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 80 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46) { return false }
+    }
+    true
 }
 
-struct Front {
-    line: Option<Kept> = .None
+/// The app's process, and what is known of it.
+struct Watch {
     app: Option<std.sys.IoChild> = .None
-    port: u16 = 0
+    /// The line from it; -1 when there is none.
+    fd: i32 = -1
+    /// What has come on the line and is not yet a whole one.
+    heard: std.bytes.Bytes = std.bytes.Bytes.new()
+    up: bool = false
+    ticking: bool = false
+    ran: Vec<str> = []
     started_ms: u64 = 0
     /// How often in a row it stopped by itself soon after it started.
     fell: u64 = 0
     /// Where a wish to stop arrives.
     signals: Option<std.sys.SignalWatcher> = .None
-    /// A program has connected or sent something through since it started.
-    poked: bool = false
-    streams: Vec<Stream> = []
-    tunnels: Vec<Tunnel> = []
-}
-
-/// How the app answered a request that was passed on.
-enum Passed {
-    Answer { reply: http.Response }
-    /// The app stopped at it, and has been started again.
-    Broke
 }
 
 /// Starts the app's process and waits until it listens. False when it stopped first.
-fn Front.start(mut f: Front) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
-    // It led to the process before.
-    drop_line(std.mem.replace(mut f.line, .None))
-    f.port = free_port()
+fn Watch.start(mut w: Watch) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    drop_raw(w.fd)
+    w.fd = -1
+    w.heard = std.bytes.Bytes.new()
+    w.up = false
+    w.ticking = false
+    // A line of its own for each, so that nothing a process before this one said is taken for it.
+    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), 0)
+    let listener = std.sys.Net.listen(at, std.sys.ListenOptions {}) catch { e => { give_up_on("can't listen on this machine: $e"); return false } }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true) catch { e => { give_up_on("can't listen on this machine: $e") } }
+    let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
     let argv: Vec<str> = [std.sys.Process.self_path() catch { e => { give_up_on("can't find the app's own program: $e"); "" } }]
     for a in std.os.args() { argv.push(a.clone()) }
     let command = std.sys.argv_command(argv)
@@ -98,31 +111,78 @@ fn Front.start(mut f: Front) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.
     for entry in std.sys.Env.vars_bytes() {
         let key = std.text.from_utf8_slice(entry.key.view_of()) catch { _ => continue }
         let value = std.text.from_utf8_slice(entry.value.view_of()) catch { _ => continue }
-        if key != BEHIND { env.push("$key=$value") }
+        if key != WATCHED && key != RAN { env.push("$key=$value") }
     }
-    env.push("$BEHIND=${f.port}:${std.sys.Process.pid()}")
+    env.push("$WATCHED=$port:${std.sys.Process.pid()}")
+    env.push("$RAN=${std.text.join(w.ran, ",")}")
     command.env = .Some(move env)
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command, options) catch { e => { give_up_on("can't start the app: $e"); return false } }
-    drop_child(std.mem.replace(mut f.app, .Some(move child)))
-    f.started_ms = now_ms()
-    f.poked = false
+    drop_child(std.mem.replace(mut w.app, .Some(move child)))
+    w.started_ms = now_ms()
     loop {
-        if f.ended() is .Some(_) { return false }
+        if w.fd < 0 {
+            if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) { w.fd = std.os.into_raw(move fd) }
+        }
+        w.hear()
+        if w.up { return true }
+        if w.ended() is .Some(_) {
+            // What it said before it stopped.
+            w.hear()
+            return false
+        }
         // It may take long, or never listen, and is to be stopped all the same.
-        f.obey()
-        if dial(f.port) is .Some(fd) { drop_fd(fd); return true }
-        std.sys.Clock.sleep(std.time.millis(5))
+        w.obey()
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
+/// Takes in what the app's process has said. False once its end of the line is closed.
+fn Watch.hear(mut w: Watch) -> bool needs { std.sys.Net } {
+    if w.fd < 0 { return true }
+    let fd = std.os.from_raw(w.fd)
+    let open = true
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut w.heard, 4096) catch {
+            e => {
+                // Nothing more for now.
+                open = e.kind is .WouldBlock
+                break
+            }
+        }
+        if n == 0 { open = false; break }
+    }
+    let _ = std.os.into_raw(move fd)
+    w.read()
+    open
+}
+
+/// Acts on the whole lines that have come.
+fn Watch.read(mut w: Watch) {
+    loop {
+        let bytes = w.heard.view_of()
+        let end = 0u64
+        while end < bytes.len() && bytes[end] != 10 { end += 1 }
+        if end == bytes.len() { return }
+        let line = (std.text.from_utf8_slice(bytes[0..end]) catch { _ => "" }).clone()
+        w.heard.consume(end + 1)
+        if line == "up" { w.up = true }
+        if line == "tick" { w.ticking = true }
+        if line == "ticked" { w.ticking = false }
+        if cut(line, " ") is .Some((what, id)) {
+            if what == "ran" { w.ran.push(id.clone()) }
+            if w.ran.len() > RAN_KEPT { let _ = w.ran.remove(0) catch { _ => return } }
+        }
     }
 }
 
 /// How the app's process ended, if it has.
-fn Front.ended(mut f: Front) -> Option<std.sys.Exit> needs { std.sys.Process } {
-    match std.mem.replace(mut f.app, .None) {
+fn Watch.ended(mut w: Watch) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    match std.mem.replace(mut w.app, .None) {
         .Some(child) => {
             let c = move child
             let out = c.try_wait() catch { _ => .Some(std.sys.Exit.Unknown) }
-            let none = std.mem.replace(mut f.app, .Some(move c))
+            let none = std.mem.replace(mut w.app, .Some(move c))
             drop_child(move none)
             out
         }
@@ -138,28 +198,27 @@ fn drop_child(move app: Option<std.sys.IoChild>) needs { std.sys.Process } {
     }
 }
 
-/// The same, once a connection to it has broken off: it may take a moment to be gone.
-fn Front.ending(mut f: Front) -> Option<std.sys.Exit> needs { std.sys.Process, std.sys.Clock } {
-    for _ in 0..400 {
-        if f.ended() is .Some(exit) { return .Some(exit) }
-        std.sys.Clock.sleep(std.time.millis(5))
-    }
-    .None
+/// Stops the app's process, if there still is one.
+fn Watch.stop(mut w: Watch) needs { std.sys.Process } {
+    drop_child(std.mem.replace(mut w.app, .None))
 }
 
-/// Stops the app's process, if there still is one.
-fn Front.stop(mut f: Front) needs { std.sys.Process } {
-    drop_child(std.mem.replace(mut f.app, .None))
+/// Lets go of what is in hand once watching has ended.
+fn finish(move w: Watch) needs { std.sys.Net, std.sys.Process, std.sys.Signals } {
+    let Watch { app, fd, signals, .. } = move w
+    drop_child(move app)
+    drop_raw(fd)
+    close_signals(move signals)
 }
 
 /// Ends the watching process when it was asked to stop, the app's first. It then ends by the same signal, so that
 /// whoever sent it sees what they would of any program.
-fn Front.obey(mut f: Front) needs { std.sys.Process, std.sys.Signals } {
+fn Watch.obey(mut w: Watch) needs { std.sys.Process, std.sys.Signals } {
     let got: Option<std.sys.Signal> = .None
-    if f.signals is .Some(signals) { got = std.sys.Signals.try_recv(signals) catch { _ => .None } }
+    if w.signals is .Some(signals) { got = std.sys.Signals.try_recv(signals) catch { _ => .None } }
     let .Some(signal) = got else { return }
-    f.stop()
-    close_signals(std.mem.replace(mut f.signals, .None))
+    w.stop()
+    close_signals(std.mem.replace(mut w.signals, .None))
     let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), signal.number())
     std.sys.Process.exit((128 + signal.number()).to_u64().to_u8())
 }
@@ -171,10 +230,10 @@ fn close_signals(move held: Option<std.sys.SignalWatcher>) needs { std.sys.Signa
     }
 }
 
-fn Front.watch_signals(mut f: Front) needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+fn Watch.watch_signals(mut w: Watch) needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     // Not the one for a closed terminal: an app started with `nohup` is to go on past it, and watched for, it would not.
     let new = std.sys.Signals.open([.Term, .Int]) catch { e => { give_up_on("can't watch for a wish to stop: $e"); return } }
-    let old = std.mem.replace(mut f.signals, .Some(move new))
+    let old = std.mem.replace(mut w.signals, .Some(move new))
     close_signals(move old)
 }
 
@@ -183,22 +242,56 @@ fn give_up_on(why: str) needs { std.sys.Process, std.sys.Stdio } {
     std.sys.Process.exit(101)
 }
 
-/// Starts the app again after it stopped. `alone`: nothing had been asked of it, so it stopped by itself.
-fn Front.revive(mut f: Front, exit: std.sys.Exit, alone: bool) needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
-    // It was stopped on purpose, and then so is this.
-    if exit is .Code { code: 0 } { f.stop(); std.sys.Process.exit(0) }
-    let by_itself = alone
-    let how = exit
-    loop {
-        f.stop()
-        f.fell = if by_itself && now_ms() - f.started_ms < SOON_MS { f.fell + 1 } else { 0 }
-        if f.fell >= STARTS { give_up_on("the app stopped $STARTS times as soon as it was started, so it is not started again") }
-        say("vein: the app stopped (${described(how)}) and is being started again")
-        if f.start() { break }
-        by_itself = true
-        how = f.ended() ?? std.sys.Exit.Unknown
+/// Returns once the app's process has stopped, with how.
+fn Watch.wait(mut w: Watch) -> std.sys.Exit needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    let poller = std.sys.Poll.open() catch { e => { give_up_on("can't watch the app: $e"); return .Unknown } }
+    defer close_poller(mut poller)
+    if (try std.sys.Poll.register(mut poller, w.fd, std.sys.Token { raw: 0 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))) is .Err(e) {
+        give_up_on("can't watch the app: $e")
     }
-    f.reopen()
+    let events: Vec<std.sys.PollEvent> = []
+    let open = true
+    loop {
+        w.obey()
+        // The line closes as the process ends, which wakes this at once; it may take a moment more to be gone.
+        if open {
+            let _ = std.sys.Poll.wait(mut poller, mut events, .Some(LOOK_NS)) catch { _ => 0 }
+            open = w.hear()
+        } else {
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        if w.ended() is .Some(exit) {
+            let _ = w.hear()
+            return exit
+        }
+    }
+}
+
+fn close_poller(mut p: std.sys.Poller) needs { std.sys.Poll } {
+    let _ = try std.sys.Poll.close(mut p)
+}
+
+/// Starts the app, and again each time it stops, until it is not to be.
+fn Watch.keep(mut w: Watch) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    while true {
+        let exit = w.wait()
+        // It was stopped on purpose, and then so is this.
+        if exit is .Code { code: 0 } { w.stop(); std.sys.Process.exit(0) }
+        // A wish to stop may have reached both at once, as Ctrl-C does.
+        w.obey()
+        // By itself: nothing a visitor or a program asked led to it.
+        let by_itself = w.ticking
+        let how = exit
+        loop {
+            w.stop()
+            w.fell = if by_itself && now_ms() - w.started_ms < SOON_MS { w.fell + 1 } else { 0 }
+            if w.fell >= STARTS { give_up_on("the app stopped $STARTS times as soon as it was started, so it is not started again") }
+            say("vein: the app stopped (${described(how)}) and is being started again")
+            if w.start() { break }
+            by_itself = true
+            how = w.ended() ?? std.sys.Exit.Unknown
+        }
+    }
 }
 
 fn described(exit: std.sys.Exit) -> str {
@@ -209,523 +302,13 @@ fn described(exit: std.sys.Exit) -> str {
     }
 }
 
-/// Opens the live pages' lines to the app again, and has each page look at what it shows.
-fn Front.reopen(mut f: Front) needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
-    let was = std.mem.replace(mut f.streams, Vec.new<Stream>())
-    let broke = false
-    for s in move was {
-        let s = move s
-        drop_raw(s.fd)
-        if broke { f.streams.push(move s); continue }
-        match f.open_line(s.ask.view_of()) {
-            .Line { fd, .. } => {
-                s.fd = fd
-                s.tail = ""
-                let _ = http.SseHub.push_to(s.conn, http.SseFrame.data(""))
-                f.streams.push(move s)
-            }
-            // The app stopped at this page. It is left without a line, and told to look, which tells it why.
-            _ => {
-                let _ = http.SseHub.push_to(s.conn, http.SseFrame.data(""))
-                if f.ending() is .Some(_) { broke = true }
-            }
-        }
-    }
-    // The others had their lines on a process that is gone again.
-    if broke {
-        for s in mut f.streams { s.fd = -1 }
-        f.revive(f.ended() ?? std.sys.Exit.Unknown, false)
-    }
-}
-
-/// What the app says to a request for a live line.
-enum Opened {
-    Line { fd: i32, early: str }
-    Refused { reply: http.Reply }
-    Broken
-}
-
-fn Front.open_line(mut f: Front, ask: [u8]) -> Opened needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
-    let .Some(fd) = dial(f.port) else { return .Broken }
-    std.sys.Net.send(fd, ask) catch { _ => { drop_fd(fd); return .Broken } }
-    let got = std.bytes.Bytes.new()
-    loop {
-        if head_end(got.view_of()) is .Some(end) {
-            let head = http.parse_reply_head(got.view_of(), false) catch { _ => { drop_fd(fd); return .Broken } }
-            if head.status != 200 && head.status != 101 { break }
-            let rest = std.text.from_utf8_slice(got.view_of()[end..got.len()]) catch { _ => "" }
-            std.sys.Net.set_nonblocking(fd, true) catch { _ => { drop_fd(fd); return .Broken } }
-            return .Line { fd: std.os.into_raw(move fd), early: rest.clone() }
-        }
-        if !f.more(fd, mut got) { drop_fd(fd); return .Broken }
-    }
-    while f.more(fd, mut got) {}
-    drop_fd(fd)
-    let .Some(reply) = whole_reply(got.view_of()) else { return .Broken }
-    .Refused { reply: move reply }
-}
-
-/// Waits for more from the app, stopping all when asked to. False once it has sent all it will.
-fn Front.more(mut f: Front, fd: std.os.Fd, mut got: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals } {
-    let poller = std.sys.Poll.open() catch { _ => return false }
-    defer close_poller(mut poller)
-    let raw = fd.borrow().raw_fd()
-    if (try std.sys.Poll.register(mut poller, raw, std.sys.Token { raw: 0 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))) is .Err(_) { return false }
-    let events: Vec<std.sys.PollEvent> = []
-    loop {
-        f.obey()
-        let ready = std.sys.Poll.wait(mut poller, mut events, .Some(100_000_000)) catch { _ => return false }
-        if ready == 0 { continue }
-        let n = std.sys.Net.recv_upto(fd, mut got, 65_536) catch { _ => return false }
-        return n > 0
-    }
-}
-
-fn close_poller(mut p: std.sys.Poller) needs { std.sys.Poll } {
-    let _ = try std.sys.Poll.close(mut p)
-}
-
-/// Passes a request on over the kept connection and reads the whole answer. A connection that breaks off before that
-/// tells that the app stopped at this request.
-fn Front.pass(mut f: Front, ask: [u8]) -> Passed needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
-    if f.ended() is .Some(exit) { f.revive(exit, true) }
-    match f.line_for_next() {
-        .Some(held) => {
-            let line = move held
-            let got = std.bytes.Bytes.new()
-            if (try std.sys.Net.send(line.fd, ask)) is .Ok(_) {
-                loop {
-                    if answered(mut got) is .Some((reply, keep)) {
-                        if keep {
-                            line.used_ms = now_ms()
-                            drop_line(std.mem.replace(mut f.line, .Some(move line)))
-                        } else {
-                            hang_up(move line)
-                        }
-                        return .Answer { reply: move reply }
-                    }
-                    if !f.hear(mut line, mut got) { break }
-                }
-            }
-            hang_up(move line)
-            // One that ends with the connection, and doesn't say how long it is.
-            if whole_reply(got.view_of()) is .Some(reply) { return .Answer { reply: relayed(reply.status, reply.headers, reply.body.clone()) } }
-        }
-        .None => ()
-    }
-    if f.ending() is .Some(exit) { f.revive(exit, false) }
-    .Broke
-}
-
-/// The kept connection, or a new one. None when the app takes none.
-fn Front.line_for_next(mut f: Front) -> Option<Kept> needs { std.sys.Net, std.sys.Poll } {
-    match std.mem.replace(mut f.line, .None) {
-        .Some(held) => {
-            let line = move held
-            if now_ms() - line.used_ms < KEPT_MS { return .Some(move line) }
-            hang_up(move line)
-        }
-        .None => ()
-    }
-    let .Some(fd) = dial(f.port) else { return .None }
-    let poller = std.sys.Poll.open() catch { _ => { drop_fd(fd); return .None } }
-    let line = Kept { fd: move fd, poller: move poller }
-    let raw = line.fd.borrow().raw_fd()
-    if (try std.sys.Poll.register(mut line.poller, raw, std.sys.Token { raw: 0 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))) is .Err(_) {
-        hang_up(move line)
-        return .None
-    }
-    .Some(move line)
-}
-
-fn hang_up(move line: Kept) needs { std.sys.Net, std.sys.Poll } {
-    let Kept { fd, poller, .. } = move line
-    let queue = move poller
-    close_poller(mut queue)
-    drop_fd(move fd)
-}
-
-fn drop_line(move held: Option<Kept>) needs { std.sys.Net, std.sys.Poll } {
-    match move held {
-        .Some(line) => hang_up(move line)
-        .None => ()
-    }
-}
-
-/// Waits for more on the kept connection, as [[Front.more]] does on one of its own.
-fn Front.hear(mut f: Front, mut line: Kept, mut got: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals } {
-    loop {
-        let ready = std.sys.Poll.wait(mut line.poller, mut line.events, .Some(100_000_000)) catch { _ => return false }
-        // Looked for only while the app is slow to answer: the server's tick looks too, between requests.
-        if ready == 0 { f.obey(); continue }
-        let n = std.sys.Net.recv_upto(line.fd, mut got, 65_536) catch { _ => return false }
-        return n > 0
-    }
-}
-
-/// The answer in `got`, once it is all there as its length says, and whether the connection stays open after it.
-fn answered(mut got: std.bytes.Bytes) -> Option<(http.Response, bool)> {
-    let .Some(end) = head_end(got.view_of()) else { return .None }
-    let head = http.parse_reply_head(got.view_of(), false) catch { _ => return .None }
-    let length: Option<u64> = .None
-    let keep = true
-    for line in std.text.split(head.headers, "\n") {
-        let .Some((name, value)) = cut(line, ":") else { continue }
-        let low = name.lower()
-        if low == "content-length" { length = .Some(std.num.parse_u64(value.trim()) catch { _ => return .None }) }
-        if low == "connection" && value.trim().lower() == "close" { keep = false }
-    }
-    if head.status == 204 || head.status == 304 { length = .Some(0) }
-    let .Some(length) = length else { return .None }
-    if got.len() - end < length { return .None }
-    // Nothing should follow. If something does, the connection is not to be used again.
-    if got.len() - end > length { keep = false }
-    let body = std.bytes.Bytes.new()
-    body.push_bytes(got.view_of()[end..end + length])
-    .Some((relayed(head.status, head.headers, std.bytes.Bytes.into_vec(move body)), keep))
-}
-
-/// The answer in `bytes`, once all of it is there.
-fn whole_reply(bytes: [u8]) -> Option<http.Reply> {
-    let reply = http.parse_reply_bounded(bytes, false, LARGEST_ANSWER) catch { _ => return .None }
-    .Some(move reply)
-}
-
 fn dial(port: u16) -> Option<std.os.Fd> needs { std.sys.Net } {
     let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port)
     let fd = std.sys.Net.connect(at, .None) catch { _ => return .None }
     .Some(move fd)
 }
 
-fn free_port() -> u16 needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
-    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), 0)
-    let fd = std.sys.Net.listen(at, std.sys.ListenOptions {}) catch { e => { give_up_on("can't listen on this machine: $e"); return 0 } }
-    let port = std.sys.Net.local_port(fd) catch { _ => 0u16 }
-    std.sys.Net.close_quiet(move fd)
-    port
-}
-
-fn drop_fd(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close_quiet(move fd) }
-
-/// Where the body starts, once the head is all there.
-fn head_end(bytes: [u8]) -> Option<u64> {
-    let n = bytes.len()
-    if n < 4 { return .None }
-    for i in 0..n - 3 {
-        if bytes[i] == 13 && bytes[i + 1] == 10 && bytes[i + 2] == 13 && bytes[i + 3] == 10 { return .Some(i + 4) }
-    }
-    .None
-}
-
-/// The request as it came, to be sent on. The connection is the app's process's to close, unless it is `kept` for the
-/// next one or is to become a WebSocket, and the body is as long as what follows.
-fn resent(req: http.Request, upgrade: bool, kept: bool) -> Vec<u8> {
-    let raw = req.rx.view_of()
-    let at = req.head().target.off.to_u64()
-    // The request line starts with the method, before the target.
-    let start = at
-    while start > 0 && raw[start - 1] != 10 { start -= 1 }
-    let out = std.bytes.Bytes.new()
-    let first = true
-    let i = start
-    while i < raw.len() {
-        let end = i
-        while end < raw.len() && raw[end] != 10 { end += 1 }
-        let stop = if end > i && raw[end - 1] == 13 { end - 1 } else { end }
-        if stop == i { break }
-        let line = raw[i..stop]
-        if first {
-            // A HEAD is asked as a GET: the server here leaves the body out.
-            if req.method() is .Head { out.push_str("GET"); out.push_bytes(line[4..line.len()]) } else { out.push_bytes(line) }
-            out.push_str("\r\n")
-        } else {
-            let text = std.text.from_utf8_slice(line) catch { _ => "" }
-            let name = if cut(text, ":") is .Some(h) { h.0.lower() } else { "" }
-            let ours = name == "content-length" || name == "transfer-encoding" || name == "expect" || (!upgrade && (name == "connection" || name == "keep-alive" || name == "upgrade"))
-            if !ours { out.push_bytes(line); out.push_str("\r\n") }
-        }
-        first = false
-        i = end + 1
-    }
-    let body = req.body_bytes()
-    if !upgrade && !kept { out.push_str("connection: close\r\n") }
-    if body.len() > 0 || !(req.method() is .Get || req.method() is .Head) { out.push_str("content-length: ${body.len()}\r\n") }
-    out.push_str("\r\n")
-    out.push_bytes(body)
-    std.bytes.Bytes.into_vec(move out)
-}
-
-/// The app's answer, as this server's own.
-fn relayed(status: u16, headers: str, move body: Vec<u8>) -> http.Response {
-    let out = http.Response { status, content_type: "", headers: "", body: http.Body.Bytes(move body) }
-    for line in std.text.split(headers, "\n") {
-        let .Some((name, value)) = cut(line, ":") else { continue }
-        let low = name.lower()
-        if low == "connection" || low == "content-length" || low == "transfer-encoding" || low == "keep-alive" || low == "date" { continue }
-        out = (move out).with_added_header(name, value.trim())
-    }
-    out
-}
-
-/// What the one whose request the app stopped at is told. `error` is the app's own error page.
-fn broke(req: http.Request, error: html.Html) -> http.Response {
-    let path = std.text.from_utf8_slice(req.path()) catch { _ => "" }
-    let r = if path.starts_with("/_vein/") { http.Response.status(500) } else { http.Response.html(500, error.clone()) }
-    (move r).with_header("cache-control", "no-store").with_header(BROKE, "1")
-}
-
-service Ahead {
-    fn request(req: http.Request, conn: http.ConnId, socket: bool) -> http.Outcome
-    fn upgrade(conn: http.ConnId, fd: i32, early: [u8]) -> bool
-    fn closed(conn: http.ConnId)
-    /// Looks at the app's process and carries on what stays open.
-    fn carry()
-    fn begin() -> bool
-}
-
-/// Lets go of what is in hand once serving has ended.
-fn finish(move state: std.sync.Mutex<Front>) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals } {
-    let Front { line, app, signals, .. } = std.sync.Mutex.into_inner(move state)
-    drop_line(move line)
-    drop_child(move app)
-    close_signals(move signals)
-}
-
-/// `error` is the app's error page, drawn before anything has gone wrong.
-layer Ahead.Watching(error: html.Html): Ahead needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
-    let state: std.sync.Mutex<Front> = std.sync.Mutex.new(Front {})
-    defer finish(move state)
-
-    fn begin() -> bool {
-        std.sync.Mutex.with<Front, bool>(state, |mut f: Front| -> bool {
-            for _ in 0..STARTS {
-                // Watched for only once the app has started, which else would inherit that they wait to be read.
-                if f.start() {
-                    f.watch_signals()
-                    return true
-                }
-                f.stop()
-                say("vein: the app stopped as soon as it was started")
-            }
-            false
-        })
-    }
-
-    fn request(req: http.Request, conn: http.ConnId, socket: bool) -> http.Outcome {
-        std.sync.Mutex.with<Front, http.Outcome>(state, |mut f: Front| -> http.Outcome {
-            if socket { return f.join(req, conn, error) }
-            if req.route_id == 4 { return f.watch_line(req, conn, error) }
-            match f.pass(resent(req, false, true).view_of()) {
-                .Answer { reply } => .Reply(move reply)
-                .Broke => .Reply(broke(req, error))
-            }
-        })
-    }
-
-    fn upgrade(conn: http.ConnId, fd: i32, early: [u8]) -> bool {
-        std.sync.Mutex.with<Front, bool>(state, |mut f: Front| -> bool {
-            for t in mut f.tunnels {
-                if t.conn == conn && t.out_fd == -1 {
-                    t.out_fd = fd
-                    t.to_app.push_bytes(early)
-                    return true
-                }
-            }
-            false
-        })
-    }
-
-    fn closed(conn: http.ConnId) {
-        std.sync.Mutex.with<Front, ()>(state, |mut f: Front| {
-            for i in 0..f.streams.len() {
-                if f.streams[i].conn != conn { continue }
-                let s = f.streams.remove(i) catch { _ => return }
-                drop_raw(s.fd)
-                return
-            }
-            for i in 0..f.tunnels.len() {
-                if f.tunnels[i].conn != conn || f.tunnels[i].out_fd != -1 { continue }
-                let t = f.tunnels.remove(i) catch { _ => return }
-                drop_raw(t.app_fd)
-                return
-            }
-        })
-    }
-
-    fn carry() {
-        std.sync.Mutex.with<Front, ()>(state, |mut f: Front| {
-            f.obey()
-            if f.ended() is .Some(exit) { f.revive(exit, !f.poked) }
-            for s in mut f.streams { s.look() }
-            f.pump()
-        })
-    }
-}
-
 fn drop_raw(fd: i32) needs { std.sys.Net } { if fd >= 0 { std.sys.Net.close_quiet(std.os.from_raw(fd)) } }
-
-/// Opens a page's live line: the server here holds the page's end, and hears from the app's.
-fn Front.watch_line(mut f: Front, req: http.Request, conn: http.ConnId, error: html.Html) -> http.Outcome needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
-    if f.ended() is .Some(exit) { f.revive(exit, true) }
-    let ask = resent(req, false, false)
-    let open = http.Outcome.Sse { head: http.ResponseHead.sse(), config: http.SseConfig { heartbeat_ms: 25_000 } }
-    match f.open_line(ask.view_of()) {
-        .Line { fd, early } => {
-            if early.contains("data") { let _ = http.SseHub.push_to(conn, http.SseFrame.data("")) }
-            f.streams.push(Stream { conn, ask: move ask, fd })
-            open
-        }
-        .Refused { reply } => .Reply(relayed(reply.status, reply.headers, reply.body.clone()))
-        .Broken => {
-            let .Some(exit) = f.ending() else { return .Reply(broke(req, error)) }
-            f.revive(exit, false)
-            // Told to look, the page hears what is wrong. Refused, it would only ask for a line again and again.
-            let _ = http.SseHub.push_to(conn, http.SseFrame.data(""))
-            open
-        }
-    }
-}
-
-/// Passes on to the page what the app has said on its line.
-fn Stream.look(mut s: Stream) needs { http.SseHub, std.sys.Net } {
-    if s.fd < 0 { return }
-    let line = http.Duplex.from_fd(s.conn, std.os.from_raw(s.fd), std.bytes.Bytes.new())
-    let got = std.bytes.Bytes.new()
-    let (line, flow) = (move line).read(mut got, 4096)
-    let (fd, _) = (move line).into_fd()
-    s.fd = std.os.into_raw(move fd)
-    match flow {
-        .Moved { .. } => {
-            let text = "${s.tail}${std.text.from_utf8_slice(got.view_of()) catch { _ => "" }}"
-            if text.contains("data") {
-                let _ = http.SseHub.push_to(s.conn, http.SseFrame.data(""))
-                s.tail = ""
-            } else {
-                let from = text.floor_char_boundary(if text.len() > 3 { text.len() - 3 } else { 0 })
-                s.tail = text[from..text.len()].clone()
-            }
-        }
-        .Blocked => ()
-        // The app is gone, or had enough. A new process opens the line anew.
-        _ => { drop_raw(s.fd); s.fd = -1 }
-    }
-}
-
-/// Passes a WebSocket handshake to the app, and holds the line when it lets the program in.
-fn Front.join(mut f: Front, req: http.Request, conn: http.ConnId, error: html.Html) -> http.Outcome needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
-    if f.ended() is .Some(exit) { f.revive(exit, true) }
-    // The server uses a slot again only once the connection that had it is gone.
-    f.tunnels.retain { t => t.conn.slot != conn.slot || t.out_fd != -1 }
-    let ask = resent(req, true, false)
-    let .Some(fd) = dial(f.port) else { return .Reply(broke(req, error)) }
-    let got = std.bytes.Bytes.new()
-    if (try std.sys.Net.send(fd, ask.view_of())) is .Ok(_) {
-        while head_end(got.view_of()) is .None { if !f.more(fd, mut got) { break } }
-    }
-    let head = try http.parse_reply_head(got.view_of(), false)
-    let .Ok(head) = head else {
-        drop_fd(fd)
-        if f.ending() is .Some(exit) { f.revive(exit, false) }
-        return .Reply(broke(req, error))
-    }
-    if head.status != 101 {
-        // The refusal is all there is: its length says where it ends, as the line may stay open.
-        loop {
-            if whole_reply(got.view_of()) is .Some(reply) {
-                drop_fd(fd)
-                return .Reply(relayed(reply.status, reply.headers, reply.body.clone()))
-            }
-            if !f.more(fd, mut got) { break }
-        }
-        drop_fd(fd)
-        return .Reply(broke(req, error))
-    }
-    let out = http.ResponseHead.new(101)
-    for line in std.text.split(head.headers, "\n") {
-        let .Some((name, value)) = cut(line, ":") else { continue }
-        out = (move out).with_header(name, value.trim()) catch { _ => { drop_fd(fd); return .Reply(http.Response.status(500)) } }
-    }
-    std.sys.Net.set_nonblocking(fd, true) catch { _ => { drop_fd(fd); return .Reply(http.Response.status(500)) } }
-    let tunnel = Tunnel { conn, app_fd: std.os.into_raw(move fd) }
-    tunnel.to_out.push_bytes(got.view_of()[head.body_start..got.len()])
-    f.tunnels.push(move tunnel)
-    // The app is asked for its news as soon as it is in, so a stop from here on may be this program's doing.
-    f.poked = true
-    .Upgrade { head: move out }
-}
-
-/// Carries what has come on each WebSocket to the other side.
-fn Front.pump(mut f: Front) needs { std.sys.Net } {
-    let tunnels = std.mem.replace(mut f.tunnels, Vec.new<Tunnel>())
-    for t in move tunnels {
-        let t = move t
-        if t.out_fd == -1 { f.tunnels.push(move t); continue }
-        let had = t.to_app.len()
-        let out_there = take(t.conn, t.out_fd, mut t.to_app)
-        if t.to_app.len() > had { f.poked = true }
-        let app_there = take(t.conn, t.app_fd, mut t.to_out)
-        let out_takes = give(t.conn, t.out_fd, mut t.to_out)
-        let app_takes = give(t.conn, t.app_fd, mut t.to_app)
-        if out_there && app_there && out_takes && app_takes { f.tunnels.push(move t); continue }
-        drop_raw(t.out_fd)
-        drop_raw(t.app_fd)
-    }
-}
-
-/// Takes in what has arrived, unless much already waits. False when the other end is gone.
-fn take(conn: http.ConnId, fd: i32, mut into: std.bytes.Bytes) -> bool needs { std.sys.Net } {
-    if into.len() > WAITING { return true }
-    let line = http.Duplex.from_fd(conn, std.os.from_raw(fd), std.bytes.Bytes.new())
-    let (line, flow) = (move line).read(mut into, 65_536)
-    let (back, _) = (move line).into_fd()
-    let _ = std.os.into_raw(move back)
-    flow is .Moved { .. } || flow is .Blocked
-}
-
-/// Sends what waits, as much as the connection takes. False when the other end is gone.
-fn give(conn: http.ConnId, fd: i32, mut from: std.bytes.Bytes) -> bool needs { std.sys.Net } {
-    while from.len() > 0 {
-        let line = http.Duplex.from_fd(conn, std.os.from_raw(fd), std.bytes.Bytes.new())
-        let (line, flow) = (move line).write(from.view_of())
-        let (back, _) = (move line).into_fd()
-        let _ = std.os.into_raw(move back)
-        match flow {
-            .Moved { n } => from.consume(n)
-            .Blocked => return true
-            _ => return false
-        }
-    }
-    true
-}
-
-/// The website as the watching process serves it: files itself, everything else by way of the app's process.
-layer Watched(files: str, sites: Vec<str>, sockets: bool): http.Exchange needs { Ahead, std.sys.Fs, std.sys.Net } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { routes(mut b)? }
-
-    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
-        let own = (std.text.from_utf8_slice(req.path()) catch { _ => "" }).starts_with("/_vein/")
-        if reached(sites, req.header("host") ?? "") is .None { return .Reply(elsewhere()) }
-        if req.route_id == 2 && http.unmatched_response(req) is .None {
-            return .Reply(http.serve_file(std.path.OsPath.from_str(files), req.param(0) ?? "", req))
-        }
-        Ahead.request(req, meta.conn_id, sockets && !own && wants_socket(req))
-    }
-
-    fn on_upgrade(meta: http.RequestMeta, flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
-        if !Ahead.upgrade(meta.conn_id, detached.fd(), detached.buffered_view()) { return .Some(move detached) }
-        let _ = (move detached).into_raw()
-        .None
-    }
-
-    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) { Ahead.closed(meta.conn_id) }
-}
-
-layer Carrying(): http.Ticker needs { Ahead } {
-    fn on_tick(now_ms: u64) -> http.TickAction {
-        Ahead.carry()
-        .Continue
-    }
-}
 
 fn say(line: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(line)
