@@ -87,16 +87,18 @@ const together = [
   ['expected.mjs'],
   ['components.mjs'],
   ['dialogs.mjs'],
+  ['test', './waiting.test.mjs'],
 ]
 // SKIP names checks to leave out, such as SKIP=dev.mjs.
 const skip = (process.env.SKIP ?? '').split(',')
 // As many at a time as there are processors: with more, their waits run out with nothing wrong.
-const queue = together.filter(a => !skip.includes(a[0]))
+const queue = together.filter(a => !skip.includes(a[0] === 'test' ? a[1].slice(2) : a[0]))
 const turn = async () => {
   for (let next; (next = queue.shift());) if (await check(...next)) failed++
 }
 await Promise.all(Array.from({ length: availableParallelism() }, turn))
 // Alone, so nothing else competes for the processor.
-for (const a of [['app.mjs', 'bench'], ['mistakes.mjs'], ['dev.mjs'], ['devsockets.mjs'], ['new.mjs']]) if (!skip.includes(a[0]) && (await check(...a))) failed++
+for (const a of [['app.mjs', 'bench'], ['mistakes.mjs'], ['dev.mjs'], ['devsockets.mjs'], ['new.mjs']])
+  if (!skip.includes(a[0]) && (await check(...a))) failed++
 console.log(failed ? `\n${failed} checks failed` : '\nall checks passed')
 process.exit(failed ? 1 : 0)

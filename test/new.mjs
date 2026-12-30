@@ -82,9 +82,7 @@ try {
     'vein build: Vein’s own browser file is in dist/',
     readFileSync(join(app, 'dist/files/bridge.js'), 'utf8') === readFileSync(join(root, 'web/bridge.js'), 'utf8'),
   )
-  started.push(
-    serve([...command(join(app, 'dist/server')), String(PORT), 'dist/app.db', 'dist/files'], { cwd: app }),
-  )
+  started.push(serve([...command(join(app, 'dist/server')), String(PORT), 'dist/app.db', 'dist/files'], { cwd: app }))
   await answers(started.at(-1), `http://127.0.0.1:${PORT}/`, 10_000)
   b = await chromium.launch()
   const p = await b.newPage({ viewport: { width: 640, height: 360 } }),
@@ -108,6 +106,31 @@ try {
     const r = await run(['bun', 'run', 'test'], app)
     ok(`vein test: the app’s own browser test passes ${turn}`, r.code === 0 && /\b1 pass\b/.test(r.text), r.text)
   }
+  // A second test, to be picked by name and by `test.only`. It would fail, so running it shows.
+  const extra = join(app, 'test/extra.test.mjs'),
+    written = only =>
+      `import { expect, test } from 'vein/test'\n` +
+      `test${only}('the heading waits to be seen', async ({ visit }) => {\n` +
+      `  const page = await visit('/')\n  await expect(page.locator('h1')).toBeVisible()\n})\n`
+  writeFileSync(extra, written(''))
+  const named = await run(['bun', 'run', 'test', '--only', 'heading waits'], app)
+  ok(
+    'vein test --only: runs the test with those words and says how many it left out',
+    named.code === 0 && /\b1 pass\b/.test(named.text) && named.text.includes('left out 1 test '),
+    named.text,
+  )
+  const nothing = await run(['bun', 'run', 'test', '--only', 'no such words'], app)
+  ok('vein test --only: none found is a failure', nothing.code !== 0 && nothing.text.includes('No test has "no such words"'), nothing.text)
+  writeFileSync(extra, written('.only'))
+  // Bun refuses `.only` where CI is set.
+  const alone = await run(['bun', 'run', 'test'], app, { CI: 'false' })
+  ok(
+    'vein test: test.only runs that one alone',
+    alone.code === 0 && /\b1 pass\b/.test(alone.text) && !/\b2 pass\b/.test(alone.text),
+    alone.text,
+  )
+  rmSync(extra)
+
   const server = join(app, 'server/server.blood'),
     served = readFileSync(server, 'utf8')
   if (!served.includes('SET n = n + 1')) throw Error('the starter’s server has changed')
@@ -122,9 +145,7 @@ try {
     blind.text,
   )
 
-  started.push(
-    serve(['bun', 'run', 'dev', '--port', String(DEV)], { cwd: app, env, log: join(out, 'new.log') }),
-  )
+  started.push(serve(['bun', 'run', 'dev', '--port', String(DEV)], { cwd: app, env, log: join(out, 'new.log') }))
   await answers(started.at(-1), `http://127.0.0.1:${DEV}/`, 10_000)
   await p.goto(`http://127.0.0.1:${DEV}/`)
   await p.waitForFunction('window.ready', null, { timeout: 600_000 })

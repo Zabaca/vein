@@ -455,7 +455,7 @@ Then open http://127.0.0.1:3000. You have a page in `app/`, its server in `serve
 |---|---|
 | `bun run dev` (`vein dev`) | Runs the app and rebuilds it as you edit. `--port` and `--db` change the port (3000) and the database file (`dev.db`) |
 | `bun run build` (`vein build`) | Writes the server, the page's WebAssembly and the browser's files into `dist/`, then prints how to run it |
-| `bun run test` (`vein test`) | Builds the app into `test-out/` and runs the browser tests in `test/`. [See below](#test-it) |
+| `bun run test` (`vein test`) | Builds the app into `test-out/` and runs the browser tests in `test/`. `--only "<words>"` picks tests by name. [See below](#test-it) |
 
 Dev mode shows a change when you save the file: styles in place, code after a build that takes a few seconds. A mistake appears at the bottom of the page while the last working version keeps running.
 
@@ -476,10 +476,30 @@ test('a press on one page shows on a second visitor’s page', async ({ visit })
 })
 ```
 
+A check can wait for the page to get there, written as in Playwright:
+
+```js
+import { expect, test } from 'vein/test'
+
+test('the button counts a press', async ({ visit }) => {
+  const page = await visit('/')
+  await page.click('button')
+  await expect(page.locator('button')).toHaveText('Pressed 1 times')
+})
+```
+
+To run one test, or a few, give words from their names. It says how many it left out, and fails if no name has them:
+
+```sh
+bun run test --only "counts a press"
+```
+
 - Each test has a server of its own, on a free port, with a database that starts empty. It is stopped when the test ends.
 - `visit(path)` is a new visitor, with cookies of its own, on that page once the page has been taken over by the app. It is a [Playwright page](https://playwright.dev/docs/api/class-page).
 - `page.see(selector)` waits for something to appear.
-- `url` is where the server is, for `fetch`. `expect` comes from `vein/test` too.
+- `url` is where the server is, for `fetch`.
+- `expect` is Bun's. Given a [locator](https://playwright.dev/docs/locators) it also has `toBeVisible`, `toBeHidden`, `toHaveText`, `toContainText`, `toHaveValue`, `toHaveCount` and `toBeFocused`, and given a page `toHaveURL` (which takes a path too) and `toHaveTitle`. Each takes `.not`, waits 5 seconds unless given another `{ timeout }` in milliseconds, and when it fails says what was there instead. `timeout` is the one option of Playwright's they take.
+- `test.only` runs that test alone. Bun refuses it where `CI` is set, so that none is left in by mistake.
 - A mistake in the page's script fails the test, and what the server printed is shown with a failure.
 
 The helper is Vein's own, so moving to a newer Vein moves it too. An app made before it had this command takes `"test": "vein test"` among the scripts in its `package.json`, a `test/` folder, and `test-out/` in its `.gitignore`.

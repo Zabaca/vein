@@ -13,12 +13,15 @@
 // its own (another `visit` shares no cookies with it) on that page, once the page is alive: a Playwright page, with
 // `see(selector)` to wait for something to appear. `visit` takes Playwright's options for the browser as a second
 // argument, and `url` is where the server is, for `fetch`.
-import { expect, test as bun } from 'bun:test'
+//
+// `expect` is Bun's, and given a locator or a page it also has Playwright's waiting checks (`expect.mjs` has them).
+import { test as bun } from 'bun:test'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { command } from './blood.mjs'
 import { browser } from './browser.mjs'
+import { expect } from './expect.mjs'
 
 export { expect }
 

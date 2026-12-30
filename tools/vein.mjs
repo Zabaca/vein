@@ -6,12 +6,14 @@ import { parseArgs } from 'util'
 import { findApp, needs, own, packages, samePin, Stop } from './app.mjs'
 import { halves, native, root, wasm } from './blood.mjs'
 import { dev } from './dev.mjs'
+import { runTests } from './tests.mjs'
 
 const USAGE = `usage:
   vein new <name>                         make a new app in the folder <name>
   vein dev [--port N] [--db FILE]         run the app and rebuild it when a file is saved
   vein build                              build the app into dist/
-  vein test                               build the app and run its browser tests, the files in test/
+  vein test [--only "<words>"]            build the app and run its browser tests, the files in test/
+                                          (--only: those whose name has these words)
 
 An app made with \`vein new\` has its page in the package \`app\`, its server in \`server\` and its browser files in \`web/\`.
 For another layout, name them: vein dev PAGE SERVER WEB, vein build PAGE [SERVER [WEB]], vein test PAGE SERVER [WEB].`
@@ -60,7 +62,9 @@ async function create(where) {
       readFileSync(from, 'utf8').replace(/\{\{(\w+)\}\}/g, (_, k) => values[k]),
     )
   }
-  console.log(`Made ${to}\n\n  cd ${where}\n  bun install\n  bun run dev\n\nbun run test opens it in a browser. Once, for that browser: bunx playwright install chromium`)
+  console.log(
+    `Made ${to}\n\n  cd ${where}\n  bun install\n  bun run dev\n\nbun run test opens it in a browser. Once, for that browser: bunx playwright install chromium`,
+  )
 }
 
 /** Which packages and folder of browser files make up the app. */
@@ -110,30 +114,36 @@ async function needsBrowser() {
 }
 
 /** Builds the app into test-out/, apart from dist/, and runs the tests in test/ against it. */
-async function test(parts) {
-  if (!parts.server) throw new Stop('`vein test` needs the app\'s server: vein test PAGE SERVER [WEB].')
+async function test(parts, only) {
+  if (!parts.server) throw new Stop("`vein test` needs the app's server: vein test PAGE SERVER [WEB].")
   if (!existsSync(join(parts.app, 'test'))) throw new Stop(`There is no folder ${join(parts.app, 'test')} of tests.`)
   await needsBrowser()
   console.log('building…')
   await build(parts, 'test-out')
   const out = join(parts.app, 'test-out')
-  const p = Bun.spawn([process.execPath, 'test', './test/'], {
-    cwd: parts.app,
-    env: { ...process.env, VEIN_TEST_SERVER: join(out, parts.server), VEIN_TEST_FILES: join(out, 'files') },
-    stdio: ['inherit', 'inherit', 'inherit'],
-  })
-  process.exit(await p.exited)
+  const env = { ...process.env, VEIN_TEST_SERVER: join(out, parts.server), VEIN_TEST_FILES: join(out, 'files') }
+  process.exit(await runTests(parts.app, { only, env }))
 }
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { port: { type: 'string', default: '3000' }, db: { type: 'string', default: 'dev.db' }, help: { type: 'boolean' } },
+    options: {
+      port: { type: 'string', default: '3000' },
+      db: { type: 'string', default: 'dev.db' },
+      only: { type: 'string' },
+      help: { type: 'boolean' },
+    },
   })
   const [verb, ...names] = positionals
   if (values.help) return console.log(USAGE)
   if (verb === 'new' && names.length === 1) return create(names[0])
-  if (!['dev', 'build', 'test'].includes(verb) || names.length > 3 || (verb !== 'build' && names.length === 1)) {
+  if (
+    !['dev', 'build', 'test'].includes(verb) ||
+    names.length > 3 ||
+    (verb !== 'build' && names.length === 1) ||
+    (values.only !== undefined && (verb !== 'test' || !values.only))
+  ) {
     console.error(USAGE)
     process.exit(2)
   }
@@ -142,7 +152,7 @@ async function main() {
   samePin(app)
   await packages(app)
   const parts = layout(app, names)
-  if (verb === 'test') return test(parts)
+  if (verb === 'test') return test(parts, values.only)
   if (verb === 'build') {
     await build(parts)
     const { page, server } = parts
