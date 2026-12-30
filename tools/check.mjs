@@ -48,5 +48,9 @@ for (const f of ['.github/workflows/check.yml', 'CLAUDE.md', 'README.md']) {
   for (const other of named) if (other !== version) bad.push(`${f}: names Blood ${other}, but workspace.blood holds it to ${version}`)
 }
 
-console.log(bad.length ? bad.join('\n') : `ok: ${scripts.length} scripts parse, Blood is ${version} everywhere`)
+// The page at site/ has tests of its own, which need bun alone and take seconds.
+const page = Bun.spawnSync([process.execPath, 'test', './.github/workflows/site/site.test.mjs'], { cwd: root })
+if (!page.success) bad.push(`the page's tests failed:\n${page.stdout}${page.stderr}`)
+
+console.log(bad.length ? bad.join('\n') : `ok: ${scripts.length} scripts parse, Blood is ${version} everywhere, the page's tests pass`)
 process.exit(bad.length ? 1 : 0)

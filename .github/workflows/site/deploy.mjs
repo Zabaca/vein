@@ -9,47 +9,98 @@
 //
 // The workflow runs it from a copy of this folder outside the checkout, which it
 // finds in GITHUB_WORKSPACE, and it runs wrangler on a copy of the page: what
-// stands beside either in the repository is not read.
+// stands beside either in the repository is not read. The page is all of site/;
+// its settings are wrangler.json beside this script, and the headers it is served
+// under are written here, into the copy.
 //
 // The last line on stdout is one sentence that says what came of it, also when it
 // stops, because the workflow puts that line on the commit. Node alone: the only
 // thing installed that it runs is wrangler, from the lockfile beside this file.
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ADDRESS = "https://vein.zabaca.com";
-/** What makes up a version: a change to anything else under site/ is not the page's. */
-export const SERVED = ["site/public", "site/wrangler.json"];
-const CONFIG_KEYS = ["name", "account_id", "compatibility_date", "workers_dev", "assets", "routes"];
+/** What makes up a version: a change to anything else is not the page's. */
+export const SERVED = ["site", ".github/workflows/site/wrangler.json", ".github/workflows/site/deploy.mjs"];
+const SETTINGS = ".github/workflows/site/wrangler.json";
+const CONFIG_KEYS = ["name", "account_id", "compatibility_date", "workers_dev", "preview_urls", "assets", "routes"];
 const ASSET_KEYS = ["directory", "not_found_handling"];
+/** Files that Cloudflare reads as settings or code, not as part of the page. */
+const NOT_PAGE = ["_headers", "_redirects", "_routes.json", "_worker.js"];
 const NOTHING = "nothing was changed";
 
 const short = (commit) => commit.slice(0, 12);
 
 /**
- * site/wrangler.json, or a stop: this workflow uploads files and nothing else, and
- * the files are those of site/public alone. A binding or a script would reach past
- * the page, and another folder would publish it.
+ * The settings, or a stop: this workflow uploads files and nothing else, and the
+ * files are those of site/ alone, copied into ./public. A binding or a script
+ * would reach past the page, and another folder would publish it.
  */
 export function readConfig(root) {
-  const config = JSON.parse(fs.readFileSync(path.join(root, "site/wrangler.json"), "utf8"));
+  const config = JSON.parse(fs.readFileSync(path.join(root, SETTINGS), "utf8"));
   const extra = [
     ...Object.keys(config).filter((key) => !CONFIG_KEYS.includes(key)),
     ...Object.keys(config.assets ?? {}).filter((key) => !ASSET_KEYS.includes(key)).map((key) => `assets.${key}`),
   ];
-  if (extra.length) throw new Error(`site/wrangler.json has ${extra.join(", ")}, and this workflow only puts files live: ${NOTHING}.`);
-  if (config.assets?.directory !== "./public") throw new Error(`site/wrangler.json must serve ./public and no other folder: ${NOTHING}.`);
+  if (extra.length) throw new Error(`${SETTINGS} has ${extra.join(", ")}, and this workflow only puts files live: ${NOTHING}.`);
+  if (config.assets?.directory !== "./public") throw new Error(`${SETTINGS} must serve ./public and no other folder: ${NOTHING}.`);
   // A link that leads out of the folder would publish what it leads to, and so would a folder that is one.
-  const folder = path.join(root, "site/public");
-  if (fs.realpathSync(folder) !== path.join(fs.realpathSync(root), "site", "public")) {
-    throw new Error(`site/public is, or is inside, a link, and only plain files are put live: ${NOTHING}.`);
+  const folder = path.join(root, "site");
+  if (fs.realpathSync(folder) !== path.join(fs.realpathSync(root), "site")) {
+    throw new Error(`site is, or is inside, a link, and only plain files are put live: ${NOTHING}.`);
   }
-  const link = fs.readdirSync(folder, { recursive: true }).find((name) => fs.lstatSync(path.join(folder, name)).isSymbolicLink());
-  if (link) throw new Error(`site/public/${link} is a link, and only plain files are put live: ${NOTHING}.`);
+  for (const name of fs.readdirSync(folder, { recursive: true })) {
+    if (fs.lstatSync(path.join(folder, name)).isSymbolicLink()) {
+      throw new Error(`site/${name} is a link, and only plain files are put live: ${NOTHING}.`);
+    }
+    if (NOT_PAGE.includes(path.basename(name).toLowerCase())) {
+      throw new Error(`site/${name} is read by Cloudflare and is not part of the page: ${NOTHING}.`);
+    }
+  }
   return config;
+}
+
+// A comment or a script, whichever starts first: a script inside a comment does not run.
+const SCRIPTS = /<!--[\s\S]*?-->|<script(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script(?=[\s/>])[^>]*>/gi;
+
+/** What a browser counts for each script written into a page: sha256 of its text, line ends as \n. */
+export function scriptHashes(html) {
+  return [...html.matchAll(SCRIPTS)]
+    .filter(([, attributes]) => attributes !== undefined && !/(^|\s)src\s*=/i.test(attributes.replace(/"[^"]*"|'[^']*'/g, '""')))
+    .map(([, , text]) => `sha256-${createHash("sha256").update(text.replace(/\r\n?/g, "\n")).digest("base64")}`);
+}
+
+/** The headers every address of the page is served under, as Cloudflare's _headers. */
+export function headers(folder) {
+  const hashes = fs
+    .readdirSync(folder, { recursive: true })
+    .filter((name) => /\.html?$/i.test(name))
+    .sort()
+    .flatMap((name) => scriptHashes(fs.readFileSync(path.join(folder, name), "utf8")));
+  const scripts = ["'self'", "'wasm-unsafe-eval'", ...new Set(hashes.map((hash) => `'${hash}'`))].join(" ");
+  const policy = [
+    "default-src 'none'",
+    `script-src ${scripts}`,
+    "style-src 'self'",
+    "style-src-attr 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+  return [
+    "/*",
+    `  Content-Security-Policy: ${policy}`,
+    "  X-Content-Type-Options: nosniff",
+    "  Referrer-Policy: strict-origin-when-cross-origin",
+    "",
+  ].join("\n");
 }
 
 /** The reads of the one Worker, and the one write. */
@@ -123,7 +174,7 @@ export function git(root) {
 const WRANGLER = fileURLToPath(new URL("node_modules/.bin/wrangler", import.meta.url));
 
 /**
- * A version that serves nobody yet, of site/public, tagged with the commit. Answers
+ * A version that serves nobody yet, of site/ and its headers, tagged with the commit. Answers
  * its id. wrangler runs in a folder that holds the page and the settings that were
  * checked and nothing else: it would read a .env beside them, which can name where
  * the key is sent.
@@ -134,7 +185,8 @@ export function upload(root, commit, wrangler = WRANGLER) {
   try {
     const output = path.join(scratch, "wrangler.ndjson");
     const folder = path.join(scratch, "site");
-    fs.cpSync(path.join(root, "site/public"), path.join(folder, "public"), { recursive: true });
+    fs.cpSync(path.join(root, "site"), path.join(folder, "public"), { recursive: true });
+    fs.writeFileSync(path.join(folder, "public", "_headers"), headers(path.join(folder, "public")));
     fs.writeFileSync(path.join(folder, "wrangler.json"), JSON.stringify(config));
     const run = spawnSync(
       wrangler,

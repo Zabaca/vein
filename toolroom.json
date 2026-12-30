@@ -1,4 +1,5 @@
 {
   "checks": ["bun tools/check.mjs"],
-  "sandbox": "large"
+  "sandbox": "large",
+  "places": [{ "name": "production", "address": "https://vein.zabaca.com", "by_itself": true }]
 }

@@ -1,0 +1,8 @@
+{
+  "name": "vein-site-tools",
+  "private": true,
+  "dependencies": {
+    "@zabaca/zbc": "0.38.0",
+    "wrangler": "4.177.0"
+  }
+}
