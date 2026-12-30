@@ -524,7 +524,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
           behind = true
           continue
         }
-        if (d?.at) last = d
+        if (d?.at) {
+          last = d
+          // The save made the page that was missing: from now on this is a page like any other.
+          if (problem) {
+            problem = undefined
+            listen()
+          }
+        }
         if (c) reply(c, d?.answer)
         else if (d) {
           run(TOOK, msg, value)
@@ -554,7 +561,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     // A link clicked meanwhile wins over what the save says about the page it leaves.
     if (leaving) return
     if (to) visit(to)
-    else if (gone)
+    else if (gone && !problem)
       location.reload() // removed on another device
     else if (behind) follow()
   }
@@ -582,6 +589,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
 
   // Changes made elsewhere. The server only says that there are some; the page then fetches its state if it differs
   // from its own, and gives way to anything the user does meanwhile.
+  // The status of an error page, as the app's `problem` drew it: '404' for no such page, '500' for one that failed.
+  // Loading it again would only give the same, so a missing one stays until there is a page at its address, and a
+  // failed one asks for nothing: asking could make it fail again.
+  let problem = server ? root.dataset.vProblem : undefined
   const me = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(36)).join('')
   let line = null,
     behind = false,
@@ -591,6 +602,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     off = false, // to an address that is no page of the app, which nothing here may get in the way of
     turn = 0 // counts saves and visits: what was fetched before one is out of date after it
   async function follow() {
+    if (problem === '500') return
     behind = true
     if (following) return again()
     following = true
@@ -599,10 +611,13 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     while (behind && !posting && !leaving) {
       behind = false
       const mine = turn,
-        d = await load(here, text(MARK))
+        d = await load(here, problem ? '' : text(MARK))
       if (mine !== turn || leaving) behind = true
       else if (d?.kept) {
+        problem = undefined
         if (fill(RESTORE, d)) render()
+      } else if (d?.gone && problem) {
+        // Still no such page.
       } else if (d && off && (d.to || d.gone)) {
         behind = true
         break
@@ -628,8 +643,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   function listen() {
     line?.close()
     line = null
-    if (!server?.live || document.visibilityState === 'hidden') return
-    const mine = (line = new EventSource(`${server.live}?${new URLSearchParams({ page: here, by: me, at: text(MARK) })}`))
+    if (!server?.live || problem === '500' || document.visibilityState === 'hidden') return
+    const mine = (line = new EventSource(`${server.live}?${new URLSearchParams({ page: here, by: me, at: problem ? '' : text(MARK) })}`))
     mine.onmessage = follow
     // Opened anew rather than by the browser, which would tell the server what this page had at first and not what it
     // has now. Not all at once: every open page loses its line when a server restarts.
@@ -718,6 +733,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       history.pushState(null, '', href)
     }
     here = address()
+    problem = undefined
     turn++
     leaving = false
     files.clear()

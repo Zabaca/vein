@@ -25,6 +25,11 @@ pub enum Page {
     Dialogs
     /// What a visitor expects of any page: see `expected.mjs`.
     Expected
+    /// There only once `there` has been said.
+    Thing
+    /// What `problem` draws, for no such page and for one that failed.
+    Missing
+    Failed
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -37,6 +42,7 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/parts" { return .Some(Page.Parts) }
     if path == "/dialogs" { return .Some(Page.Dialogs) }
     if path == "/expected" { return .Some(Page.Expected) }
+    if path == "/thing" { return .Some(Page.Thing) }
     if path == "/boom" { return .Some(Page.Boom) }
     .None
 }
@@ -297,6 +303,15 @@ impl vein.Program<Msg, Api.Reply> for Model {
                 """
             }
             Page.Expected => expected(m, mut page)
+            Page.Thing => vein"""
+                <article><h1>Thing</h1></article>
+                """
+            Page.Missing => vein"""
+                <article><h1>Nothing here</h1></article>
+                """
+            Page.Failed => vein"""
+                <article><h1>Something went wrong</h1></article>
+                """
             Page.Boom => vein"""
                 <article><h1>Boom</h1></article>
                 """

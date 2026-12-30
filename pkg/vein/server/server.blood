@@ -21,6 +21,8 @@ pub struct Drawn {
     /// Added to the page's `<head>`: a description, or what a link to it shows elsewhere. Only on a first visit,
     /// which is all that search engines and link previews make.
     pub head: html.Html = html.Html.empty()
+    /// Vein sets this on what `problem` drew, to its status, so that the browser doesn't load such a page over again.
+    pub problem: u16 = 0
 }
 
 /// Draws an app's model as the page `visit` asks for.
@@ -169,16 +171,27 @@ fn early() -> html.Html {
 /// The page itself, for the `<body>`, and the state and script that take it over in the browser.
 pub fn app(d: Drawn) -> html.Html {
     if d.kept.is_empty() { return html"<main id=\"app\">${d.body}</main>" }
+    let main = if d.problem == 0 {
+        html"<main id=\"app\">${d.body}</main>"
+    } else {
+        html"<main id=\"app\" data-v-problem=\"${"${d.problem}"}\">${d.body}</main>"
+    }
     html"""
     ${early()}
-    <main id="app">${d.body}</main>
+    $main
     <script type="application/json" id="vein-kept">${html.json(d.kept)}</script>
     <script type="module" src="/_vein/files/start.js"></script>
     """
 }
 
 fn problem(status: u16, visit: vein.Visit) -> http.Response needs { Backend } {
-    send(http.Response.html(status, Backend.document(visit, Backend.problem(visit, status))), visit)
+    send(http.Response.html(status, problem_page(visit, status)), visit)
+}
+
+fn problem_page(visit: vein.Visit, status: u16) -> html.Html needs { Backend } {
+    let d = Backend.problem(visit, status)
+    d.problem = status
+    Backend.document(visit, d)
 }
 
 /// The text before and after the first `mark`.
@@ -293,9 +306,10 @@ fn live(req: http.Request, origin: str, conn: http.ConnId) -> http.Outcome needs
     visit.bare = true
     let found = Backend.page(mut visit) catch { _ => return .Reply(http.Response.status(500)) }
     let now = ""
-    // The app has the last word on who may see a page, so only one it lets through is told of changes.
-    if found is .Some(d) {
-        now = vein.mark(d.kept)
+    if found is .Some(d) { now = vein.mark(d.kept) }
+    // The app has the last word on who may see a page, so only one it lets through is told of changes. So is one that
+    // isn't there, where the app's own page for that runs in the browser: it turns into the real one if that comes to be.
+    if found is .Some(_) || (visit.to is .None && !Backend.problem(visit, 404).kept.is_empty()) {
         let by = line.param("by") ?? ""
         Lines.open(conn, by, line.param("page") ?? "/", names(visit))
         if !visit.changes.is_empty() { Lines.tell(visit.changes, by) }
@@ -569,7 +583,7 @@ fn watch(settings: Settings, move sites: Vec<str>, addr: u32, port: u16) needs {
     defer std.sys.Net.close_quiet(move listener)
     // Drawn now: once the app has met a mistake is no time to run more of it here.
     let nobody = vein.Visit { path: "/", origin: "http://localhost" }
-    let error = Backend.document(nobody, Backend.problem(nobody, 500))
+    let error = problem_page(nobody, 500)
     provide { http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None } {
         provide { Ahead.Watching(error) } {
             if !Ahead.begin() { fail BadSettings { why: "the app stopped as soon as it was started, $STARTS times in a row, so it is not started again" } }

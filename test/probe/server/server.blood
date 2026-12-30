@@ -18,6 +18,7 @@ struct Kept {
 service Store {
     fn say(line: str)
     fn said() -> Vec<str>
+    fn unsay(line: str)
     fn keep(who: str, note: str)
     fn notes(who: str) -> Vec<str>
     /// Writes a note and, with it not yet saved for good, reads past the end of a list.
@@ -34,6 +35,7 @@ layer Memory: Store needs { sql.Db } {
 
     fn say(line: str) { std.sync.Mutex.with<Kept, ()>(state, |mut k: Kept| { k.said.push(line.clone()) }) }
     fn said() -> Vec<str> { std.sync.Mutex.with<Kept, Vec<str>>(state, |mut k: Kept| -> Vec<str> { k.said.clone() }) }
+    fn unsay(line: str) { std.sync.Mutex.with<Kept, ()>(state, |mut k: Kept| { k.said.retain { l => l != line } }) }
     fn keep(who: str, note: str) {
         let _ = try sql"INSERT INTO notes(who, note) VALUES($who, $note)".exec()
     }
@@ -103,6 +105,7 @@ layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
     }
 
     fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
+        if visit.path == "/failing" { fail vein.Failed {} }
         let .Some(page) = probe.route(visit.path) else { return .None }
         let m = probe.Model { page: page.clone() }
         match page {
@@ -115,10 +118,22 @@ layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
                 m.notes = Store.notes(who)
                 m.who = move who
             }
+            probe.Page.Thing => {
+                visit.watch("x")
+                if !Store.said().contains("there") { return .None }
+            }
             probe.Page.Boom => { let _ = past_the_end() }
             _ => ()
         }
         .Some(vein.server.drawn<probe.Model, probe.Msg, probe.Api.Reply>(visit, m))
+    }
+
+    // Drawn by the app, so that these pages run in the browser too.
+    fn problem(visit: vein.Visit, status: u16) -> vein.server.Drawn {
+        let page = if status == 404 { probe.Page.Missing } else { probe.Page.Failed }
+        let d = vein.server.drawn<probe.Model, probe.Msg, probe.Api.Reply>(visit, probe.Model { page })
+        d.title = if status == 404 { "Not found" } else { "Something went wrong" }
+        move d
     }
 
     fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } {
@@ -138,6 +153,7 @@ layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
             "GET /read" => return .Some(http.Response.text(200, Store.number()))
             "POST /write" => Store.add()
             "POST /say" => Store.say(text(req))
+            "POST /unsay" => Store.unsay(text(req))
             "POST /ban" => Store.ban(text(req))
             "GET /crash" => { let _ = past_the_end() }
             _ => return .None

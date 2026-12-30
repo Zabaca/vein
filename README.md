@@ -373,7 +373,7 @@ layer App(): vein.server.Backend needs { Messages } {
 - **A shared layout** is an ordinary function that takes the page's HTML and wraps it.
 - **The document** around every page is `document` in the app's `Backend`. Write one to add an icon, fonts or scripts. A page can also add to its own `<head>`, such as what a shared link shows.
 - **While a page loads**, `page.going` in `draw` holds the address it is for. The todo example shows a bar with it.
-- **When there is no page**, or it fails, `problem` in the `Backend` draws what the visitor sees.
+- **When there is no page**, or it fails, `problem` in the `Backend` draws what the visitor sees. It can draw it with `vein.server.drawn`, so that it runs in the browser like any page. Such a page is loaded once and stays: one for a missing address turns into the real page if that comes to be, and one for a failure waits for the visitor to load it again.
 
 An app that writes none of these gets plain ones. [`examples/todoserver/server.blood`](examples/todoserver/server.blood) has all of them.
 

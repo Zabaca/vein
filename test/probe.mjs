@@ -130,6 +130,53 @@ ok(
   got[0].kept,
 )
 
+// the app's own pages for no such page and for a failure, drawn so that they run in the browser
+const watched = async path => {
+  const p = await (await b.newContext()).newPage()
+  p.setDefaultTimeout(6000)
+  p.on('pageerror', e => errs.push(e.message))
+  p.loads = 0
+  p.live = 0
+  p.on('request', r => {
+    if (r.isNavigationRequest()) p.loads++
+    if (new URL(r.url()).pathname === '/_vein/live') p.live++
+  })
+  await p.goto(u + path)
+  await p.waitForFunction('window.veinAlive')
+  return p
+}
+const title = (p, text) => p.locator('h1', { hasText: text }).waitFor()
+const say = path => fetch(u + path, { method: 'POST', body: 'there' })
+
+const none = await watched('thing')
+await none.waitForTimeout(3000)
+ok('a page for no such address is loaded once and stays', none.loads === 1 && (await none.title()) === 'Not found', none.loads)
+await say('say')
+await title(none, 'Thing')
+ok('it turns into the real page when that comes to be, without a load', none.loads === 1 && (await none.title()) === 'Probe', none.loads)
+await say('unsay')
+await title(none, 'Nothing here')
+await none.waitForTimeout(3000)
+ok('a page removed elsewhere loads once, and then stays', none.loads === 2 && (await none.title()) === 'Not found', none.loads)
+await say('say')
+await title(none, 'Thing')
+ok('and comes back when the page does', none.loads === 2, none.loads)
+
+for (const [path, what] of [
+  ['failing', 'a page that failed'],
+  ['boom', 'a page that stopped the app'],
+]) {
+  const failed = await watched(path)
+  await failed.waitForTimeout(3000)
+  await say('say') // news that other pages hear
+  await failed.waitForTimeout(500)
+  ok(
+    `the error page for ${what} is loaded once, and asks for nothing`,
+    failed.loads === 1 && failed.live === 0 && (await failed.locator('h1').innerText()) === 'Something went wrong',
+    [failed.loads, failed.live],
+  )
+}
+
 ok('no page errors', !errs.length, errs)
 await b.close()
 srv.kill()
