@@ -118,6 +118,78 @@ describe('expect of vein/test', () => {
     }
   })
 
+  test('each answers at once when the page is right already', async () => {
+    await open()
+    await at('#name').focus()
+    // The first look at a new page brings Playwright's own script into it, which is not the check's time.
+    await at('h1').isVisible()
+    const cases = {
+      toBeVisible: () => expect(at('h1')).toBeVisible(),
+      '.not.toBeVisible': () => expect(at('#gone')).not.toBeVisible(),
+      toBeHidden: () => expect(at('#gone')).toBeHidden(),
+      '.not.toBeHidden': () => expect(at('h1')).not.toBeHidden(),
+      toHaveText: () => expect(at('h1')).toHaveText('Hello you'),
+      '.not.toHaveText': () => expect(at('h1')).not.toHaveText('Bye'),
+      toContainText: () => expect(at('h1')).toContainText('you'),
+      '.not.toContainText': () => expect(at('h1')).not.toContainText('Bye'),
+      toHaveValue: () => expect(at('#name')).toHaveValue('Ada'),
+      '.not.toHaveValue': () => expect(at('#name')).not.toHaveValue('Bo'),
+      toHaveCount: () => expect(at('li')).toHaveCount(2),
+      '.not.toHaveCount': () => expect(at('li')).not.toHaveCount(3),
+      toBeFocused: () => expect(at('#name')).toBeFocused(),
+      '.not.toBeFocused': () => expect(at('#other')).not.toBeFocused(),
+      toHaveURL: () => expect(page).toHaveURL('/list?n=1'),
+      '.not.toHaveURL': () => expect(page).not.toHaveURL('/'),
+      toHaveTitle: () => expect(page).toHaveTitle('Things to do'),
+      '.not.toHaveTitle': () => expect(page).not.toHaveTitle('Other'),
+    }
+    for (const [name, check] of Object.entries(cases)) {
+      // The best of three, so that a busy machine's one slow moment is not a failure.
+      let best = Infinity
+      for (let n = 0; n < 3 && best >= 50; n++) {
+        const start = performance.now()
+        await check()
+        best = Math.min(best, performance.now() - start)
+      }
+      expect([name, best < 50 || best]).toEqual([name, true])
+    }
+  })
+
+  test('one that fails is a failed test, which names its line', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vein-line-'))
+    mkdirSync(join(dir, 'test'))
+    // What stands for a locator here needs no browser.
+    writeFileSync(
+      join(dir, 'test/a.test.mjs'),
+      [
+        `import { test } from 'bun:test'`,
+        `import { expect } from ${JSON.stringify(join(import.meta.dir, '../tools/expect.mjs'))}`,
+        `const h1 = { evaluateAll: async () => ['hi'], toString: () => 'h1' }`,
+        `test('wrong', async () => {`,
+        `  await expect(h1).toHaveText('bye', { timeout: 100 })`,
+        `})`,
+      ].join('\n'),
+    )
+    let said = ''
+    const code = await runTests(dir, { out: { write: d => (said += new TextDecoder().decode(d)) }, env: process.env })
+    rmSync(dir, { recursive: true, force: true })
+    said = Bun.stripANSI(said)
+    expect(code).not.toBe(0)
+    expect(said).toContain('1 fail')
+    expect(said).toContain('After 100 ms the text was "hi".')
+    expect(said).toMatch(/a\.test\.mjs:5:\d+/)
+  })
+
+  test('Bun’s own checks of a locator, its count of them and `expect.extend` are as before', async () => {
+    await open()
+    expect.assertions(4)
+    expect(at('h1')).toBeDefined()
+    expect(at('h1')).not.toBeNull()
+    await expect(at('h1')).toBeVisible()
+    expect.extend({ toBeTheHeading: got => ({ pass: String(got) === "locator('h1')", message: () => 'no' }) })
+    expect(at('h1')).toBeTheHeading()
+  })
+
   test('a wrong use is told, and anything else is Bun’s', async () => {
     expect(await failure(() => expect(5).toBeVisible())).toContain('for a Playwright locator')
     expect(await failure(() => expect(at('h1')).toHaveURL('/'))).toContain('for a Playwright page')

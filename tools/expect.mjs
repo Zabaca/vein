@@ -1,7 +1,10 @@
 // The waiting checks of `vein/test`, named as in Playwright: `await expect(page.locator('h1')).toBeVisible()`. Each looks
-// with Playwright's locator again and again until it holds (with `.not`, until it doesn't) or its time is up. Importing
-// this adds them to Bun's `expect`, which is otherwise as it was.
-import { expect } from 'bun:test'
+// with Playwright's locator again and again until it holds (with `.not`, until it doesn't) or its time is up.
+//
+// Bun can take a second to see that a matcher of `expect.extend` has answered while Playwright's messages have to come in,
+// so for a locator or a page the `expect` made here calls them itself. They are added to Bun's `expect` as well, which
+// says what is wrong when one is given something else. Everything else is Bun's, as it was.
+import { expect as bun } from 'bun:test'
 
 const WAIT = 5000
 
@@ -152,6 +155,56 @@ const matcher = (name, { page, takes, look }) =>
     }
   }
 
-expect.extend(Object.fromEntries(Object.entries(checks).map(([name, check]) => [name, matcher(name, check)])))
+const matchers = Object.fromEntries(Object.entries(checks).map(([name, check]) => [name, matcher(name, check)]))
+bun.extend(matchers)
 
-export { expect }
+// Those called here. One that someone adds under the same name with `expect.extend` is theirs.
+const own = new Set(Object.keys(matchers))
+/** The checks that have no answer yet. A test of Vein's waits for them, so that one without `await` still counts. */
+export const pending = new Set()
+
+function direct(got, name, not, label) {
+  return function check(...args) {
+    // Counted by Bun, for `expect.assertions` and its total.
+    bun(0).toBe(0)
+    // Made now, while the line of the test is still on the stack.
+    const failure = Error()
+    Error.captureStackTrace(failure, check)
+    const answer = async () => {
+      const { pass, message } = await matchers[name].call({ isNot: not }, got, ...args)
+      if (pass !== not) return
+      failure.message = label === undefined ? message() : `${label}\n\n${message()}`
+      throw failure
+    }
+    const asked = answer().finally(() => pending.delete(asked))
+    pending.add(asked)
+    return asked
+  }
+}
+
+// Bun's checks of a locator or a page, but with the waiting ones called here.
+const around = (got, theirs, not, label) =>
+  new Proxy(theirs, {
+    get(target, name) {
+      if (name === 'not') return around(got, target.not, !not, label)
+      if (own.has(name)) return direct(got, name, not, label)
+      const value = Reflect.get(target, name)
+      // Not `value.bind`: a matcher that `expect.extend` added has none.
+      return typeof value === 'function' ? Function.prototype.bind.call(value, target) : value
+    },
+  })
+
+export const expect = new Proxy(bun, {
+  apply(target, self, args) {
+    const theirs = Reflect.apply(target, self, args),
+      got = args[0]
+    return typeof got?.evaluateAll === 'function' || typeof got?.goto === 'function' ? around(got, theirs, false, args[1]) : theirs
+  },
+  get(target, name) {
+    if (name !== 'extend') return Reflect.get(target, name)
+    return more => {
+      for (const n of Object.keys(more)) own.delete(n)
+      return target.extend(more)
+    }
+  },
+})

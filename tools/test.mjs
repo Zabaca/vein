@@ -21,7 +21,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { command } from './blood.mjs'
 import { browser } from './browser.mjs'
-import { expect } from './expect.mjs'
+import { expect, pending } from './expect.mjs'
 
 export { expect }
 
@@ -85,6 +85,8 @@ async function one(body) {
       return page
     }
     await body({ visit, url: app.url })
+    // A check without `await` still has to hold.
+    await Promise.all(pending)
     if (errors.length) throw Error(`A page had an error:\n${errors.join('\n')}`)
   } catch (e) {
     // Before the server is stopped, so that what it is still saying gets here.
@@ -94,6 +96,9 @@ async function one(body) {
     if (errors.length) console.error(`A page had an error:\n${errors.join('\n')}`)
     throw e
   } finally {
+    // Those of a test that failed are not the next one's, also when they fail later.
+    for (const check of pending) check.catch(() => {})
+    pending.clear()
     await b?.close()
     await app.stop()
   }
