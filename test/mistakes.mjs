@@ -98,7 +98,10 @@ await bob.evaluate(() => (window.same = 1))
 const untouched = () => box.evaluate(e => [window.same, e.value, e.selectionStart, e.selectionEnd, document.activeElement === e].join())
 const wanted = '1,half typed,4,4,true'
 
+// How many mistakes there have been. A browser sends a request again by itself when the connection it kept is closed
+// under it, and that one is a mistake more if the app is back by then: so what a page's requests made is counted.
 let met = 0
+const traps = async p => (await p.words()).match(/blood trap: bounds_check in probeserver:.* at .*server\.blood:\d+/g)?.length ?? 0
 // After each mistake the app is back at once, Bob saves, and the open page shows it without being loaded anew.
 const goesOn = async what => {
   const took = await back()
@@ -116,13 +119,15 @@ await goesOn('a route')
 
 // a page
 const eve = await open('plain', 'eve')
+let from = await traps(srv)
 const loaded = await eve.goto(u + 'boom').then(
   () => 'loaded',
   () => 'cut',
 )
-met++
-ok('a page with a mistake: cut off', loaded === 'cut', loaded)
 await goesOn('a page')
+const asks = (await traps(srv)) - from
+met += asks
+ok('a page with a mistake: cut off', loaded === 'cut' && asks >= 1 && asks <= 2, [loaded, asks])
 
 // a server function, with another's save on its way at the same moment
 await Promise.all([ann.click('text=Crash'), keep(other, 'at the same moment')])
@@ -174,6 +179,7 @@ await back()
 const cy = await open('me', 'cy')
 let sent = 0
 cy.on('request', r => r.url().endsWith('/_vein/call') && sent++)
+from = await traps(srv)
 pid = app()
 process.kill(pid, 'SIGSTOP')
 await cy.click('text=Crash')
@@ -181,10 +187,12 @@ await cy.waitForTimeout(200)
 process.kill(pid, 'SIGKILL')
 await cy.locator('#broke', { hasText: 'Something went wrong' }).waitFor()
 await cy.waitForTimeout(1000)
-ok('a save that was cut off is sent once by the page, which says that it failed', sent === 1, sent)
+// The app never read it, so the browser's own second one is the first to be run.
+const ran = (await traps(srv)) - from
+met += ran
+ok('a save that was cut off is sent once by the page, which says that it failed', sent === 1 && ran <= 1, [sent, ran])
 
 // a link to a page with a mistake is not asked again for ever
-const traps = async p => (await p.words()).match(/blood trap: bounds_check in probeserver:.* at .*server\.blood:\d+/g)?.length ?? 0
 await back()
 const until = await traps(srv)
 await eve.goto(u + 'plain')
@@ -198,7 +206,8 @@ const stops = (await traps(srv)) - until
 met += stops
 ok(
   'a link to a page with a mistake is asked again, then left to the browser',
-  there.startsWith('chrome-error:') && stops >= 2 && stops <= 4,
+  // Three times its data and once itself, each of which the browser may send twice.
+  there.startsWith('chrome-error:') && stops >= 2 && stops <= 8,
   [there, stops],
 )
 
