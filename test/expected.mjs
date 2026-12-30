@@ -120,6 +120,45 @@ ok('presses made before the script are done after what it sends at once', given.
   ])
 }
 
+// a save that gets no answer
+{
+  p = await open('me', p => p.clock.install())
+  const saves = [],
+    calls = []
+  await p.route('**/_vein/act', r => saves.push(r))
+  await p.route('**/_vein/call', r => (calls.push(1), r.continue()))
+  await p.fill('[aria-label=Note]', 'typed')
+  await p.getByRole('button', { name: 'Store' }).click()
+  await p.getByRole('button', { name: 'Keep' }).click()
+  await p.clock.fastForward(29_000)
+  await p.waitForTimeout(200)
+  ok('a save is waited for, and what is behind it waits', saves.length === 1 && !calls.length && (await text(p, 'broke')) === '', calls)
+  await p.clock.fastForward(2000)
+  await p.waitForTimeout(1000)
+  ok('after 30 seconds it ends as one that failed', (await text(p, 'broke')) === 'Not saved', await text(p, 'broke'))
+  ok('what was typed is kept', (await p.inputValue('[aria-label=Note]')) === 'typed')
+  ok('what waited goes, and the save is not sent again', calls.length === 1 && saves.length === 1, [calls.length, saves.length])
+}
+
+// white space between elements: the server's page has what the page draws from the same template
+{
+  const still = await (await b.newContext({ javaScriptEnabled: false })).newPage()
+  await still.goto(u + 'expected')
+  // Times are left out: the script writes them anew, in the visitor's own zone.
+  const words = p =>
+    p.evaluate(() => {
+      const app = document.getElementById('app').cloneNode(true)
+      for (const t of app.querySelectorAll('time')) t.remove()
+      return app.textContent
+    })
+  const seen = p => p.evaluate(() => document.getElementById('spaces').innerText)
+  const drawn = [await words(still), await seen(still)]
+  p = await open()
+  const woken = [await words(p), await seen(p)]
+  ok('the page wakes with the text the server drew', woken[0] === drawn[0], [drawn[0], woken[0]])
+  ok('and the reader sees the same spaces', woken[1] === drawn[1], [drawn[1], woken[1]])
+}
+
 // while the next page loads
 p = await open('')
 release = await hold(p, '**/_vein/data')

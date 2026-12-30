@@ -31,7 +31,7 @@ const OPEN = 0,
   TO = 22,
   WHY = 23
 const MISFIT = 1
-// How long a call to a server function is waited for.
+// How long a call to a server function, or a save, is waited for.
 const LIMIT = 30_000
 
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
@@ -468,7 +468,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice. The
   // browser may send it again by itself when the server stops under it: by its id, a save then runs only once.
-  // With `ms`, no answer in that time counts as none, or a call would hold up those after it for ever.
+  // With `ms`, no answer in that time counts as none, or a call or save would hold up what is after it for ever.
   let tries = 0
   async function hit(url, body, by = me, ms) {
     const cut = new AbortController(),
@@ -530,7 +530,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
           // the page the call came from; what it answers about that page is of no use here.
           away = path !== here
         const d = !c
-          ? await hit(server.act, { path, msg, value })
+          ? await hit(server.act, { path, msg, value }, me, LIMIT)
           : typeof call === 'function'
             ? { answer: await call(c, id => files.get(id)?.blob) }
             : await hit(call, { path, call: as, files: sent }, away ? '' : me, LIMIT)
@@ -1097,8 +1097,9 @@ const keyOf = n =>
     ? null
     : (n.getAttribute('data-v-key') ??
       (n.nodeName === 'VEIN-C' ? `\0${n.getAttribute('data-v-c')}` : n.nodeName === 'VEIN-S' ? '\x01' : null))
-// JSX's rule: whitespace that spans a line break is layout of the source, not content.
-const layout = s => s.includes('\n') && !s.trim()
+// JSX's rule: whitespace that spans a line break is layout of the source, not content. White space as HTML has it, so
+// not a no-break space. The server's page is written by the same rule: see `laid_out` in `server.blood`.
+const layout = s => s.includes('\n') && !/[^\t\n\f\r ]/.test(s)
 const blank = n => n.nodeType === 3 && layout(n.data)
 
 // Of the render under way: the last `autofocus` element added, the app's lists, whether a row was missing, and the rows

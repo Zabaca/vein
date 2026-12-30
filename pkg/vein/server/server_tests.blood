@@ -220,3 +220,14 @@ test "a port in use is waited for, and said to be in use when it stays so" {
         }
     }
 }
+
+test "a page the script takes over has no line breaks between its elements, but in a pre and a textarea" {
+    let cases: Vec<(str, str)> = [
+        ("\n<b>a</b>\n  <i>b</i> <i>c</i>\r\n", "<b>a</b><i>b</i> <i>c</i>"),
+        ("<p>\n  a\n</p><p>\n &nbsp;\n</p><p> </p>", "<p>\n  a\n</p><p>\n &nbsp;\n</p><p> </p>"),
+        ("<PRE><b>a</b>\n<i>b</i></PRE>\n<i></i>", "<PRE><b>a</b>\n<i>b</i></PRE><i></i>"),
+        ("<textarea>\n\n <p>\n</textarea>\n<i></i>", "<textarea>\n\n <p>\n</textarea><i></i>"),
+        ("<a title=\"<pre> >\">x</a>\n<!-- a > <pre> -->\n<i>a < b</i>", "<a title=\"<pre> >\">x</a><!-- a > <pre> --><i>a < b</i>"),
+    ]
+    for (from, to) in cases { assert html.Html.into_str(laid_out(html.Html.raw_trusted(from.clone()))) == to }
+}

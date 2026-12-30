@@ -171,10 +171,11 @@ fn early() -> html.Html {
 /// The page itself, for the `<body>`, and the state and script that take it over in the browser.
 pub fn app(d: Drawn) -> html.Html {
     if d.kept.is_empty() { return html"<main id=\"app\">${d.body}</main>" }
+    let body = laid_out(d.body)
     let main = if d.problem == 0 {
-        html"<main id=\"app\">${d.body}</main>"
+        html"<main id=\"app\">$body</main>"
     } else {
-        html"<main id=\"app\" data-v-problem=\"${"${d.problem}"}\">${d.body}</main>"
+        html"<main id=\"app\" data-v-problem=\"${"${d.problem}"}\">$body</main>"
     }
     html"""
     ${early()}
@@ -182,6 +183,100 @@ pub fn app(d: Drawn) -> html.Html {
     <script type="application/json" id="vein-kept">${html.json(d.kept)}</script>
     <script type="module" src="/_vein/files/start.js"></script>
     """
+}
+
+/// `body` with the white space the page's script leaves of the same template: none that holds a line break between
+/// elements, but inside a `pre` or a `textarea`. `layout` in `bridge.js` is the same rule.
+fn laid_out(body: html.Html) -> html.Html {
+    let text = html.Html.as_str(body)
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let out = ""
+    // How much of `text` is dealt with: in `out`, or left out of it.
+    let done = 0u64
+    let pres = 0u64
+    let i = 0u64
+    while i < n {
+        if !markup(bytes, i) {
+            let from = i
+            let blank = true
+            let broken = false
+            while i < n && !markup(bytes, i) {
+                let c = bytes[i]
+                if c == 10 || c == 13 { broken = true } else if !space(c) { blank = false }
+                i += 1
+            }
+            if blank && broken && pres == 0 {
+                out.push(text[done..from].clone())
+                done = i
+            }
+        } else if i + 3 < n && bytes[i + 1] == '!' && bytes[i + 2] == '-' && bytes[i + 3] == '-' {
+            // A comment ends at the first `-->`.
+            i += 4
+            while i < n && !(bytes[i] == '>' && bytes[i - 1] == '-' && bytes[i - 2] == '-') { i += 1 }
+            i += 1
+        } else {
+            let closing = bytes[i + 1] == '/'
+            let name = if closing { i + 2 } else { i + 1 }
+            let end = name
+            while end < n && !space(bytes[end]) && bytes[end] != '/' && bytes[end] != '>' { end += 1 }
+            i = past_tag(bytes, end)
+            if named(bytes, name, "pre") {
+                if !closing { pres += 1 } else if pres > 0 { pres -= 1 }
+            } else if !closing && bytes[i - 2] != '/' {
+                // What is in these is text up to their end tag, whatever it looks like.
+                for raw in ["textarea", "script", "style", "title", "iframe", "noscript", "noembed", "noframes", "xmp"] {
+                    if !named(bytes, name, raw) { continue }
+                    while i < n && !(bytes[i] == '<' && i + 1 < n && bytes[i + 1] == '/' && named(bytes, i + 2, raw)) { i += 1 }
+                    break
+                }
+            }
+        }
+    }
+    if done == 0 { return body.clone() }
+    out.push(text[done..n].clone())
+    html.Html.raw_trusted(move out)
+}
+
+priv fn space(c: u8) -> bool { c == ' ' || c == 10 || c == 9 || c == 13 || c == 12 }
+
+/// Whether a tag or a comment starts at `i`: a `<` before anything else is text.
+priv fn markup(bytes: [u8], i: u64) -> bool {
+    if bytes[i] != '<' || i + 1 >= bytes.len() { return false }
+    let c = bytes[i + 1]
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '/' || c == '!' || c == '?'
+}
+
+/// Whether the tag name at `i` is `name`, which is in lower case, in any case.
+priv fn named(bytes: [u8], i: u64, name: str) -> bool {
+    let want: [u8] = name
+    let end = i + want.len()
+    if end >= bytes.len() { return false }
+    for k in 0..want.len() {
+        let c = bytes[i + k]
+        if !(c == want[k] || (c >= 'A' && c <= 'Z' && c + 32 == want[k])) { return false }
+    }
+    space(bytes[end]) || bytes[end] == '/' || bytes[end] == '>'
+}
+
+/// Where the tag whose name ends at `i` is over: after its `>`, which a quoted value may hold too.
+priv fn past_tag(bytes: [u8], i: u64) -> u64 {
+    let n = bytes.len()
+    let at = i
+    let value = false
+    while at < n && bytes[at] != '>' {
+        let c = bytes[at]
+        if value && (c == '"' || c == 39) {
+            at = std.bytes.find_byte(bytes, at + 1, n, c)
+            value = false
+        } else if c == '=' {
+            value = true
+        } else if !space(c) {
+            value = false
+        }
+        at += 1
+    }
+    if at < n { at + 1 } else { n }
 }
 
 fn problem(status: u16, visit: vein.Visit) -> http.Response needs { Backend } {

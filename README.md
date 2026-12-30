@@ -51,6 +51,8 @@ pub fn root() {}
 
 `draw` turns the state into HTML. `@click`, `@input` and the other events name a message, and `on` changes the state when one arrives. `@keydown.enter` takes over that key and leaves Shift and Enter alone, for a box that sends on Enter. [`web/bridge.js`](web/bridge.js) patches the page to match, keeping focus, the caret and the elements that stayed.
 
+In a template, white space that holds a line break between elements is layout and isn't part of the page, on the server as in the browser. Inside a `<pre>` and a `<textarea>` it is kept. For a space between two elements on separate lines, put them on one line.
+
 ## What a visitor expects
 
 These work by themselves, in every app:
@@ -270,7 +272,7 @@ pub service Api {
 
 The browser calls `Api.Ask.rename(mut ev, id, title)`. The answer arrives in `reply` as an `Api.Reply`, with one case for the result and one for each error. Change an argument or add an error, and every place that doesn't handle it stops compiling. There is no separate generation step.
 
-A server function can take a `vein.Visit` to read the request's cookies, headers and query, set a cookie or redirect. Logins, sessions and retries are left to the app: a call that fails is tried once, and the app is told. A call that has had no answer for 30 seconds fails the same way as one whose connection was cut: it may have run, so it isn't sent again by itself, and the page's next call goes.
+A server function can take a `vein.Visit` to read the request's cookies, headers and query, set a cookie or redirect. Logins, sessions and retries are left to the app: a call that fails is tried once, and the app is told. A call that has had no answer for 30 seconds fails the same way as one whose connection was cut: it may have run, so it isn't sent again by itself, and the page's next call goes. A [save](#saving) is waited for just as long.
 
 What a visitor presses before the script has arrived is done once it has, a moment after `mount`. What your `start.js` does right after `mount`, in the same turn, comes first: a value the script gives the app there with `send`, such as a random key against sending twice, is in place for those presses.
 
@@ -299,6 +301,8 @@ A file that stops halfway starts again from the beginning, and only when the app
 Mark a message `@vein.Msg(save: true)` and the page changes at once while the server saves it behind. The two sides each have their own code for it: `on` changes the page, and the app's server changes the database, with one `UPDATE` for a tick ([`examples/todoserver/server.blood`](examples/todoserver/server.blood)).
 
 The server answers with a short mark of the state it ended up with. If the browser's own state has the same mark, nothing more is sent. If not, because another device changed something or the two disagree, the browser fetches the page's data and shows that. A save that fails is undone on the page, and `failed` in the app is told which. That is the place to keep what was typed, in a field the server doesn't fill.
+
+A save that has had no answer for 30 seconds, long enough for a slow connection, fails the same way as one whose connection was cut: it may have run, so it isn't sent again by itself, and what waits behind it goes on.
 
 Ticking a todo in a list of 1,000 takes the server about 0.8 ms, and it sends 0.1 KB back.
 

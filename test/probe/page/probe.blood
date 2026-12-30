@@ -238,6 +238,9 @@ fn expected(m: Model, mut page: vein.Page) -> html.Html {
         <input autofocus aria-label="Edit" @keydown.enter=${Msg.Edited}>
         """
     } else { html.Html.empty() }
+    let gap = ""
+    let spaced: Vec<Code> = []
+    for i in 0..2u64 { spaced.push(Code { id: i }) }
     let start = if m.started { html.Html.empty() } else {
         vein"""
         <button type="button" @click=${Msg.Start}>Start</button>
@@ -260,6 +263,22 @@ fn expected(m: Model, mut page: vein.Page) -> html.Html {
       <b>three</b>$more
     ${page.each("code", move code)}</pre>
     <textarea id="area" aria-label="Lines">\n\n  </textarea>
+    <div id="spaces"><b>one</b>
+    <i>two</i> <b>same line</b>
+    $gap
+    <i>after nothing</i>
+    <span>
+      words
+    </span>
+    <span>
+      &nbsp;
+    </span>
+    <em>${"\n"}</em>
+    ${page.each("spaced", move spaced)}
+    <pre><b>kept</b>
+    <i>as is</i></pre>
+    <textarea>\n<b>
+    <i></textarea></div>
     <p id="when">${vein.time(1790000000)}</p><ul id="times">${page.each("times", move times)}</ul></div>
     """
 }
@@ -394,7 +413,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
                 vein"""
                 <footer><h1>${m.who}</h1><p id="notes">$notes</p>
                 <input aria-label="Note" value="${m.note}" @input=${Msg.Note}> <button @click=${Msg.Keep}>Keep</button>
-                <button @click=${Msg.Crash}>Crash</button> <p id="broke">${m.broke}</p></footer>
+                <button @click=${Msg.Crash}>Crash</button> <button @click=${Msg.Save}>Store</button> <p id="broke">${m.broke}</p></footer>
                 """
             }
         }
@@ -444,7 +463,9 @@ impl vein.Program<Msg, Api.Reply> for Model {
         if r is .CrashFailed { m.broke = "Something went wrong" }
     }
 
-    fn failed(mut m: Model, msg: Msg, value: str) {}
+    fn failed(mut m: Model, msg: Msg, value: str) {
+        if msg == Msg.Save { m.broke = "Not saved" }
+    }
 
     fn moved(mut m: Model, was: Model) { m.carried = was.carried.clone() }
 }
