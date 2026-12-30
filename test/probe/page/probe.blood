@@ -195,6 +195,19 @@ impl vein.Row for When {
     }
 }
 
+/// A line of preformatted text, with white space between its elements.
+@derive(Eq, Hash)
+struct Code { id: u64 }
+
+impl vein.Row for Code {
+    fn draw(c: Code) -> html.Html {
+        vein"""
+        <span ${vein.key("${c.id}")}><b>row ${"${c.id}"}</b>
+        <i>end</i></span>
+        """
+    }
+}
+
 /// Two lists that scroll, a field that goes, a button that goes and times.
 fn expected(m: Model, mut page: vein.Page) -> html.Html {
     let added = std.text.join(m.added, "; ")
@@ -212,6 +225,14 @@ fn expected(m: Model, mut page: vein.Page) -> html.Html {
     }
     let times: Vec<When> = []
     for i in 0..2u64 { times.push(When { id: i, at: 1790000000 + (if i == 0 { 0 } else { 86400 * m.below.to_i64() }) }) }
+    let code: Vec<Code> = []
+    for i in 0..(3 + m.below) { code.push(Code { id: i }) }
+    let more = if m.counted == 0 { html.Html.empty() } else {
+        vein"""
+        <span><b>new</b>
+        <i>lines</i></span>
+        """
+    }
     let field = if m.editing {
         vein"""
         <input autofocus aria-label="Edit" @keydown.enter=${Msg.Edited}>
@@ -234,6 +255,11 @@ fn expected(m: Model, mut page: vein.Page) -> html.Html {
     <section><button @click=${Msg.Edit}>Edit</button>$field<input aria-label="Next" data-v-focus></section>
     <form @submit=${Msg.Sent}>$start<button>Send</button></form> <b id="sent">${"${m.sent}"}</b>
     <p><button @click=${Msg.Go}>Go</button> <button @click=${Msg.Leave}>Leave</button> ${vein.put("leaver", Leaver {}, 0u64)}</p>
+    <pre id="pre"><b>one</b>
+    <b>two</b>
+      <b>three</b>$more
+    ${page.each("code", move code)}</pre>
+    <textarea id="area" aria-label="Lines">\n\n  </textarea>
     <p id="when">${vein.time(1790000000)}</p><ul id="times">${page.each("times", move times)}</ul></div>
     """
 }

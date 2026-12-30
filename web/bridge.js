@@ -31,6 +31,8 @@ const OPEN = 0,
   TO = 22,
   WHY = 23
 const MISFIT = 1
+// How long a call to a server function is waited for.
+const LIMIT = 30_000
 
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
 // state, a list of texts): the app starts from the same state, finds nothing to change, and just begins to listen.
@@ -369,7 +371,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     const d =
       typeof call === 'function'
         ? { answer: await call(as, id => files.get(id)?.blob) }
-        : await hit(call, { path: from, call: as, files: sent }, away() ? '' : me)
+        : await hit(call, { path: from, call: as, files: sent }, away() ? '' : me, LIMIT)
     reply(c, d?.answer, part)
     // What it changed, the page may show.
     if (!server || !d) return
@@ -466,18 +468,24 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice. The
   // browser may send it again by itself when the server stops under it: by its id, a save then runs only once.
+  // With `ms`, no answer in that time counts as none, or a call would hold up those after it for ever.
   let tries = 0
-  async function hit(url, body, by = me) {
+  async function hit(url, body, by = me, ms) {
+    const cut = new AbortController(),
+      timer = ms && setTimeout(() => cut.abort(), ms)
     try {
       const r = await fetch(url, {
         method: 'POST',
         keepalive: true,
         headers: { 'content-type': 'application/json', 'x-vein-by': by, 'x-vein-try': `${me}.${++tries}` },
         body: JSON.stringify(body),
+        signal: cut.signal,
       })
       return r.ok ? await r.json() : null
     } catch {
       return null
+    } finally {
+      clearTimeout(timer)
     }
   }
   function keep(msg, value, typing) {
@@ -525,7 +533,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
           ? await hit(server.act, { path, msg, value })
           : typeof call === 'function'
             ? { answer: await call(c, id => files.get(id)?.blob) }
-            : await hit(call, { path, call: as, files: sent }, away ? '' : me)
+            : await hit(call, { path, call: as, files: sent }, away ? '' : me, LIMIT)
         waiting.shift()
         for (const go of entry.after ?? []) go()
         if (away) {
@@ -936,34 +944,47 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
         ])
   }
   render()
-  // What was clicked and sent before now, in order, each with what had been typed by then.
-  const typed = new Map()
-  const retype = (el, value) => {
-    if (!el.isConnected || typed.get(el) === value) return false
-    typed.set(el, value)
-    el.value = value
-    el.dispatchEvent(new Event('input', { bubbles: true }))
-    return true
-  }
-  for (const { el, how, by, typed: fields } of (server && window.veinHeld?.()) || []) {
-    for (const field of fields) retype(...field)
-    if (!el.isConnected) continue
-    // It was ticked at once: from how it was before, the click ends on what the visitor saw.
-    if (how === 'tick') el.checked = !by
-    if (how === 'click' || how === 'tick') el.click()
-    else if (how === 'submit') el.requestSubmit(by?.isConnected ? by : undefined)
-    else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-  }
-  for (const [el, value, caret] of early)
-    if (el.isConnected && el.type === 'file') el.dispatchEvent(new Event('change', { bubbles: true }))
-    else {
-      retype(el, value)
-      if (caret && el.isConnected && el.value === value) el.setSelectionRange(...caret)
+  // What was clicked, sent and typed before now is played a task from now: after what the app's script does right
+  // after `mount`, such as sending the app a value those need. What the visitor does before then plays it first, so
+  // that the order holds.
+  const sent = (server && window.veinHeld?.()) || []
+  const FIRST = ['pointerdown', 'keydown', 'beforeinput', 'click']
+  let due = true
+  const play = ev => {
+    if (!due || (ev && !ev.isTrusted)) return
+    due = false
+    for (const type of FIRST) removeEventListener(type, play, true)
+    // What was clicked and sent before now, in order, each with what had been typed by then.
+    const typed = new Map()
+    const retype = (el, value) => {
+      if (!el.isConnected || typed.get(el) === value) return false
+      typed.set(el, value)
+      el.value = value
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
     }
+    for (const { el, how, by, typed: fields } of sent) {
+      for (const field of fields) retype(...field)
+      if (!el.isConnected) continue
+      // It was ticked at once: from how it was before, the click ends on what the visitor saw.
+      if (how === 'tick') el.checked = !by
+      if (how === 'click' || how === 'tick') el.click()
+      else if (how === 'submit') el.requestSubmit(by?.isConnected ? by : undefined)
+      else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    }
+    for (const [el, value, caret] of early)
+      if (el.isConnected && el.type === 'file') el.dispatchEvent(new Event('change', { bubbles: true }))
+      else {
+        retype(el, value)
+        if (caret && el.isConnected && el.value === value) el.setSelectionRange(...caret)
+      }
+    // The page is the app's now: `vein/test` waits for this.
+    window.veinAlive = true
+  }
+  for (const type of FIRST) addEventListener(type, play, true)
+  setTimeout(() => play())
   listen()
   peek()
-  // The page is the app's now: `vein/test` waits for this.
-  window.veinAlive = true
   document.addEventListener('visibilitychange', listen)
   document.addEventListener('visibilitychange', peek)
   addEventListener('pagehide', () => line?.close())
@@ -1294,7 +1315,8 @@ function settle(from, n, at) {
   return n.nextSibling
 }
 
-function children(from, to) {
+// In a `pre`, all white space is content.
+function children(from, to, pre = !!from.closest?.('pre')) {
   let at = from.firstChild,
     keyed = null,
     list, // the one being patched
@@ -1333,17 +1355,18 @@ function children(from, to) {
       }
     }
     if (!have || have.nodeName !== want.nodeName) {
-      strip(want)
+      strip(want, pre || want.nodeName === 'PRE')
       if (want.nodeType === 1) fresh = (want.hasAttribute('autofocus') ? want : want.querySelector('[autofocus]')) ?? fresh
       return add(want, k)
     }
     at = settle(from, have, at)
     if (k !== null) now?.push(have)
-    node(have, want)
+    node(have, want, pre)
   }
   // A row the app sent as values.
   const row = r => {
-    const made = compiled(r)
+    // A shape leaves out layout, so in a `pre` a row is parsed by itself.
+    const made = !pre && compiled(r)
     if (!made) return parse(whole(r)).forEach(one)
     const k = compose(made.key, r.vals)
     // Most often the row is where it is wanted, and the rest needn't be looked through.
@@ -1353,11 +1376,11 @@ function children(from, to) {
     if (!have || have.nodeName !== made.proto.nodeName) return add(make(r), k)
     at = settle(from, have, at)
     now?.push(have)
-    if (!update(have, r)) node(have, parse(whole(r))[0])
+    if (!update(have, r)) node(have, parse(whole(r))[0], pre)
   }
   for (let want = to.firstChild, next; want; want = next) {
     next = want.nextSibling
-    if (blank(want)) continue
+    if (!pre && blank(want)) continue
     if (!note(want)) one(want)
     else if (want.data[4] === '@') {
       // Only raw HTML that looks like a note names a row there isn't.
@@ -1402,8 +1425,10 @@ function give(host, want) {
     content?.replaceChildren()
     return held.delete(host)
   }
-  if (content) children(content, next)
-  else strip((content = next))
+  // The component may have placed it in a `pre` of its own.
+  const pre = [host, content].some(n => n?.closest('pre'))
+  if (content) children(content, next, pre)
+  else strip((content = next), pre)
   held.set(host, content)
 }
 
@@ -1416,7 +1441,7 @@ function strip(n, pre = n.nodeName === 'PRE') {
     if (note(c)) {
       if (c.data[4] === '@') {
         const r = drawn[c.data.slice(5)]
-        if (r && compiled(r)) {
+        if (r && !pre && compiled(r)) {
           const el = make(r)
           c.replaceWith(el)
           now?.push(el)
@@ -1446,7 +1471,7 @@ function sync(have, want) {
   have.checked = want.hasAttribute('checked')
 }
 
-function node(have, want) {
+function node(have, want, pre) {
   if (have.nodeType !== 1) {
     if (have.data !== want.data) have.data = want.data
     return
@@ -1465,5 +1490,5 @@ function node(have, want) {
     if (have.value !== want.value) have.value = want.value
     return
   }
-  children(have, want)
+  children(have, want, pre || have.nodeName === 'PRE')
 }

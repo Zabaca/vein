@@ -109,6 +109,7 @@ Some rows go the old way, as HTML that is parsed and compared with what is on th
   - a value in a `svg` or `math` element's attribute that isn't a plain one, or an `html.Attr` or HTML from a hole inside one;
   - text written straight into a table or a table row, outside its cells.
 - **Always:** a row whose HTML isn't all from `vein` templates in a way that repeats, such as `html"..."` or `html.Html.concat` with something of the row's own in it.
+- **Always:** the rows of a list inside a `pre`, where all white space is kept as drawn.
 - **Always, with the rest of the page:** the rows of a list straight inside an `svg`, `math` or `table` element. In a `tbody` they go the new way.
 
 The todo example with 1,000 rows, against the same app in React 19, in milliseconds (`bun run test` measures it):
@@ -243,6 +244,7 @@ impl vein.Component<str, SearchMsg, app.Msg, Api.Reply> for Search {
 ```
 
 - A call goes at once. It waits for no other call, only for the saves the page made before it.
+- A call with no answer after 30 seconds has failed, as one whose connection was cut: see [Server functions](#server-functions).
 - An answer for a component that has gone is dropped.
 - If what the call changed shows on the page, the page fetches it.
 
@@ -268,7 +270,9 @@ pub service Api {
 
 The browser calls `Api.Ask.rename(mut ev, id, title)`. The answer arrives in `reply` as an `Api.Reply`, with one case for the result and one for each error. Change an argument or add an error, and every place that doesn't handle it stops compiling. There is no separate generation step.
 
-A server function can take a `vein.Visit` to read the request's cookies, headers and query, set a cookie or redirect. Logins, sessions and retries are left to the app: a call that fails is tried once, and the app is told.
+A server function can take a `vein.Visit` to read the request's cookies, headers and query, set a cookie or redirect. Logins, sessions and retries are left to the app: a call that fails is tried once, and the app is told. A call that has had no answer for 30 seconds fails the same way as one whose connection was cut: it may have run, so it isn't sent again by itself, and the page's next call goes.
+
+What a visitor presses before the script has arrived is done once it has, a moment after `mount`. What your `start.js` does right after `mount`, in the same turn, comes first: a value the script gives the app there with `send`, such as a random key against sending twice, is in place for those presses.
 
 ## Files
 

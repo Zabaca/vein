@@ -64,6 +64,62 @@ const early = [await text(p, 'added'), await text(p, 'counted'), await text(p, '
 ok('and then Enter and every click are done, once each', early.join() === 'milk,2,true,', early)
 ok('the box is ticked as it was left', await p.locator('[type=checkbox]').isChecked())
 
+// what the app's script sends right after `mount` is there for what was pressed before it
+p = await fresh('expected', async p => {
+  await p.route('**/_vein/files/start.js', async r => {
+    const script = await (await r.fetch()).text()
+    const sends = script.replace('window.ready = true', "window.app.send('Draft', 'from the script')\nwindow.ready = true")
+    release = () => r.fulfill({ body: sends, contentType: 'text/javascript' })
+  })
+  release = null
+})
+await p.locator('[aria-label=Add]').waitFor()
+await p.locator('[aria-label=Add]').press('Enter')
+await p.locator('text=Count').click()
+while (!release) await p.waitForTimeout(10)
+await release()
+await p.waitForFunction('window.veinAlive')
+const given = [await text(p, 'added'), await text(p, 'counted')]
+ok('presses made before the script are done after what it sends at once', given.join() === 'from the script,1', given)
+
+// white space in preformatted text
+{
+  const still = await (await b.newContext({ javaScriptEnabled: false })).newPage()
+  await still.goto(u + 'expected')
+  const lines = p => p.evaluate(() => document.getElementById('pre').textContent)
+  const drawn = await lines(still)
+  p = await open()
+  ok('a pre keeps its line breaks when the page wakes', (await lines(p)) === drawn, [drawn, await lines(p)])
+  await p.click('text=Count')
+  const counted = drawn.replace('three', 'threenew\nlines')
+  ok('also in what is new in it', (await lines(p)) === counted, [counted, await lines(p)])
+  await p.click('text=Below')
+  const rows = counted + [3, 4, 5].map(i => `row ${i}\nend`).join('')
+  ok('and in rows that come', (await lines(p)) === rows, [rows, await lines(p)])
+  ok('a textarea keeps its white space', (await p.inputValue('#area')) === '\n  ', JSON.stringify(await p.inputValue('#area')))
+}
+
+// a call that gets no answer
+{
+  p = await open('me', p => p.clock.install())
+  const calls = []
+  // The first is never answered.
+  await p.route('**/_vein/call', r => (calls.push(r.request().postDataJSON().call.op) > 1 ? r.continue() : null))
+  await p.getByRole('button', { name: 'Crash' }).click()
+  await p.fill('[aria-label=Note]', 'after')
+  await p.getByRole('button', { name: 'Keep' }).click()
+  await p.clock.fastForward(29_000)
+  await p.waitForTimeout(200)
+  ok('a call is waited for, and the next waits behind it', calls.join() === 'crash' && (await text(p, 'broke')) === '', calls)
+  await p.clock.fastForward(2000)
+  await p.waitForTimeout(1000)
+  ok('after 30 seconds it ends as one that failed', (await text(p, 'broke')) === 'Something went wrong', await text(p, 'broke'))
+  ok('the next goes, and the first is not sent again', calls.join() === 'crash,keep' && (await text(p, 'notes')).includes('after'), [
+    calls,
+    await text(p, 'notes'),
+  ])
+}
+
 // while the next page loads
 p = await open('')
 release = await hold(p, '**/_vein/data')
