@@ -33,12 +33,13 @@ let srv = serve(args, { cwd })
 await answers(srv, u)
 // The app's process: the one that the other started.
 const app = () => Number(Bun.spawnSync(['pgrep', '-P', String(srv.pid)]).stdout.toString())
-// How long until the app answers.
+// How long until the app answers. Each try gets a tenth of a second: a knock that the machine loses while the port is
+// being opened is sent again only after a whole one, which says nothing about the app.
 const back = async () => {
   const from = performance.now()
   while (performance.now() - from < 5000)
     try {
-      await (await fetch(u + 'hello', { keepalive: false, signal: AbortSignal.timeout(1000) })).text()
+      await (await fetch(u + 'hello', { keepalive: false, signal: AbortSignal.timeout(100) })).text()
       return performance.now() - from
     } catch {
       await Bun.sleep(5)

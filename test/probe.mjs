@@ -130,7 +130,8 @@ ok(
   got[0].kept,
 )
 
-// the app's own pages for no such page and for a failure, drawn so that they run in the browser
+// the app's own pages for no such page and for a failure, drawn so that they run in the browser. A page whose loading
+// stops the app gets no answer at all: test/mistakes.mjs holds that.
 const watched = async path => {
   const p = await (await b.newContext()).newPage()
   p.setDefaultTimeout(6000)
@@ -162,20 +163,15 @@ await say('say')
 await title(none, 'Thing')
 ok('and comes back when the page does', none.loads === 2, none.loads)
 
-for (const [path, what] of [
-  ['failing', 'a page that failed'],
-  ['boom', 'a page that stopped the app'],
-]) {
-  const failed = await watched(path)
-  await failed.waitForTimeout(3000)
-  await say('say') // news that other pages hear
-  await failed.waitForTimeout(500)
-  ok(
-    `the error page for ${what} is loaded once, and asks for nothing`,
-    failed.loads === 1 && failed.live === 0 && (await failed.locator('h1').innerText()) === 'Something went wrong',
-    [failed.loads, failed.live],
-  )
-}
+const failed = await watched('failing')
+await failed.waitForTimeout(3000)
+await say('say') // news that other pages hear
+await failed.waitForTimeout(500)
+ok(
+  'the error page for a page that failed is loaded once, and asks for nothing',
+  failed.loads === 1 && failed.live === 0 && (await failed.locator('h1').innerText()) === 'Something went wrong',
+  [failed.loads, failed.live],
+)
 
 ok('no page errors', !errs.length, errs)
 await b.close()
