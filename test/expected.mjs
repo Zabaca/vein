@@ -137,6 +137,74 @@ await p.evaluate(() => (document.getElementById('ends').scrollTop = 50))
 await p.click('text=Below')
 ok('one that was scrolled up is left alone', (await p.evaluate(() => document.getElementById('ends').scrollTop)) === 50)
 
+await p.evaluate(() => (document.getElementById('kept').scrollTop = 0))
+const first = () =>
+  p.evaluate(() => {
+    const list = document.getElementById('kept'),
+      row = [...list.children].find(r => r.textContent === 'Line 97')
+    return Math.round(row.getBoundingClientRect().top - list.getBoundingClientRect().top)
+  })
+const atFirst = await first()
+await p.click('text=Above')
+ok('also when the list is scrolled to its very top', (await first()) === atFirst, [atFirst, await first()])
+
+const expected = p
+
+// A chat kept at its bottom: in a box of its own, then scrolled by the window.
+for (const path of ['chat', 'wall']) {
+  const boxed = path === 'chat'
+  p = await open(path)
+  // How far a row is from the top of what scrolls, and how far that is from its bottom.
+  const where = row =>
+    p.evaluate(
+      ([row, boxed]) => {
+        const list = document.getElementById('chat'),
+          el = [...list.children].find(r => r.textContent === row)
+        return Math.round(el.getBoundingClientRect().top - (boxed ? list.getBoundingClientRect().top : 0))
+      },
+      [row, boxed],
+    )
+  const scrolled = to =>
+    p.evaluate(
+      ([to, boxed]) => {
+        const s = boxed ? document.getElementById('chat') : document.scrollingElement
+        if (to !== null) s.scrollTop = to
+        return { at: Math.round(s.scrollTop), left: Math.round(s.scrollHeight - s.scrollTop - s.clientHeight) }
+      },
+      [to, boxed],
+    )
+  const follow = async (link, title, open) => {
+    await p.locator('a', { hasText: link }).click()
+    await p.locator('h1', { hasText: title }).waitFor()
+    await p.locator('aside').waitFor({ state: open ? 'attached' : 'detached' })
+  }
+  const how = boxed ? 'in a box' : 'the window scrolls'
+  ok(`a chat ${how} starts at its bottom`, (await scrolled(null)).left <= 1, await scrolled(null))
+  const own = await p.evaluate(() => getComputedStyle(document.getElementById('chat')).overflowY)
+  ok(`and it is ${boxed ? 'the box' : 'the window'} that scrolls`, own === (boxed ? 'auto' : 'visible'), own)
+
+  await scrolled(400)
+  let was = await where('a 112')
+  await follow('Open', 'Chat a', true)
+  ok(`${how}: something opened beside it leaves the reader in the middle`, (await where('a 112')) === was, [was, await where('a 112')])
+  await scrolled(1e6)
+  await follow('Close', 'Chat a', false)
+  ok(`${how}: and at the end`, (await scrolled(null)).left <= 1, await scrolled(null))
+
+  await scrolled(400)
+  await follow('Other', 'Chat b', false)
+  ok(`${how}: another chat starts at its bottom`, (await scrolled(null)).left <= 1, await scrolled(null))
+
+  await follow('Close', 'Chat a', false)
+  await scrolled(0)
+  was = await where('a 100')
+  await p.getByRole('button', { name: 'Older' }).click()
+  await p.locator('#chat li', { hasText: 'a 97' }).waitFor()
+  ok(`${how}: older rows come above the one at the very top, which stays`, (await where('a 100')) === was, [was, await where('a 100')])
+}
+
+p = expected
+
 // focus after a field goes
 await p.getByRole('button', { name: 'Edit' }).click()
 await p.locator('[aria-label=Edit]').press('Enter')

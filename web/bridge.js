@@ -250,6 +250,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   // A list with `data-v-scroll` keeps the row that is at its top where it is, though rows come above it; with
   // `data-v-scroll="bottom"`, one that is at its bottom stays there. It scrolls itself, or whatever around it does.
+  // What is noted of each: the first rows in sight, each with where it stood, the one before it and its key.
   const scroller = el => {
     for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement)
       if (/auto|scroll/.test(getComputedStyle(n).overflowY)) return n
@@ -257,18 +258,22 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   const topOf = s => (s === document.scrollingElement ? 0 : s.getBoundingClientRect().top + s.clientTop)
   let placed = new WeakSet()
-  function note_places() {
+  // One at its bottom stays there whatever its rows, so they are noted only where `all` are asked for.
+  function note_places(all) {
     return [...root.querySelectorAll('[data-v-scroll]')].map(el => {
       const s = scroller(el),
         top = topOf(s),
         end = el.getAttribute('data-v-scroll') === 'bottom' && s.scrollHeight - s.scrollTop - s.clientHeight < 2,
+        // Where rows have keys, what else is in the list is no row, such as a button for older ones.
+        keyed = el.querySelector(':scope > [data-v-key]'),
         rows = []
-      if (!end && s.scrollTop > 0)
-        for (const row of el.children) {
-          const box = row.getBoundingClientRect()
-          if (box.bottom > top && rows.push([row, box.top - top]) === 20) break
-        }
-      return { el, end, rows }
+      for (const row of end && !all ? [] : el.children) {
+        if (keyed && !row.hasAttribute('data-v-key')) continue
+        const box = row.getBoundingClientRect()
+        if (box.top >= top + s.clientHeight) break
+        if (box.bottom > top && rows.push([row, box.top - top, row.previousElementSibling, row.getAttribute('data-v-key')]) === 20) break
+      }
+      return { el, end, rows, atTop: s.scrollTop <= 0 }
     })
   }
   function keep_places(places) {
@@ -281,7 +286,9 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       if (was?.end || (!placed.has(el) && el.getAttribute('data-v-scroll') === 'bottom')) s.scrollTop = s.scrollHeight
       else {
         const kept = was?.rows.find(([row]) => el.contains(row))
-        if (kept) s.scrollTop += kept[0].getBoundingClientRect().top - topOf(s) - kept[1]
+        // At the very top, only what came above the row in the list moves it: what else comes is there to be seen.
+        if (kept && (!was.atTop || kept[0].previousElementSibling !== kept[2]))
+          s.scrollTop += kept[0].getBoundingClientRect().top - topOf(s) - kept[1]
       }
       placed.add(el)
     }
@@ -759,6 +766,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       history.pushState(null, '', href)
     }
     here = address()
+    // As the reader has it now, before the next page is drawn.
+    const before = y === undefined ? note_places(true) : []
     problem = undefined
     turn++
     leaving = false
@@ -775,10 +784,16 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     local_times()
     listen()
     scrollTo(0, y ?? 0)
-    // On a page newly opened, a list kept at its bottom starts there, also one the window scrolls.
+    // On a page newly opened, a list kept at its bottom starts there, also one the window scrolls. One that stays,
+    // with a row that was in sight, keeps its place, as when something opens beside it.
     if (y === undefined) {
-      placed = new WeakSet()
-      keep_places([])
+      const stayed = before.filter(
+        ({ el, rows }) =>
+          el.getAttribute('data-v-scroll') === 'bottom' &&
+          rows.some(([row, , , key]) => key !== null && el.contains(row) && row.getAttribute('data-v-key') === key),
+      )
+      placed = new WeakSet(stayed.map(p => p.el))
+      keep_places(stayed)
     }
     // The title takes the focus, so that a screen reader says where this is, unless the page has a field for it. On a
     // touch screen that field would bring up the keyboard over a page nobody has read yet.

@@ -65,8 +65,8 @@ These take one line, or one attribute:
 | What | Write |
 |---|---|
 | Send the visitor to another page after a message, from a page or a component | `ev.visit("/done")` in `on`. With a message that saves, they go once it is saved, and stay if that fails. A server function sends them with `visit.redirect("/done")` |
-| Keep the place in a scrolled list when rows come above | `<ul data-v-scroll>`, with a `vein.key` on each row |
-| Keep a list at its bottom while it is there, as a chat | `<ul data-v-scroll="bottom">`. It also starts there |
+| Keep the place in a scrolled list when rows come above | `<ul data-v-scroll>`, with a `vein.key` on each row. The row at its top stays there, also when the list is scrolled to its very top, as for a button that brings older rows |
+| Keep a list at its bottom while it is there, as a chat | `<ul data-v-scroll="bottom">`, with a `vein.key` on each row. It also starts there. On a link to a page that draws the same list with a row that was in sight, as when a thread opens beside it, it keeps its place; a new list, or one with other rows, starts at its bottom, and back and forward go to where they were. A list inside a component is new on every page |
 | Say where the focus goes when what has it goes away | `data-v-focus` on the field to take it, or on an element around it. The nearest one counts |
 | Show in the title of a background tab that something is new | `data-v-away` on an element of the page, and a `title` that says so, such as `Inbox (3)` |
 | Show a time in the visitor's own time zone and language | `${vein.time(seconds)}`, in seconds since 1970. It is text of the page, in UTC until the script runs |

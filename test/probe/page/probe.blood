@@ -30,6 +30,9 @@ pub enum Page {
     /// What `problem` draws, for no such page and for one that failed.
     Missing
     Failed
+    /// A chat that keeps to its bottom, by its path: in a box under `/chat`, scrolled by the window under `/wall`.
+    /// `/open` has a thread beside it and `/other` is another chat.
+    Chat(str)
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -44,6 +47,7 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/expected" { return .Some(Page.Expected) }
     if path == "/thing" { return .Some(Page.Thing) }
     if path == "/boom" { return .Some(Page.Boom) }
+    if path.starts_with("/chat") || path.starts_with("/wall") { return .Some(Page.Chat(path.clone())) }
     .None
 }
 
@@ -234,6 +238,49 @@ fn expected(m: Model, mut page: vein.Page) -> html.Html {
     """
 }
 
+/// Its links stay in sight however far the window is scrolled.
+fn chat(path: str, above: u64) -> html.Html {
+    let wall = path.starts_with("/wall")
+    let base = if wall { "/wall" } else { "/chat" }
+    let room = if path.ends_with("/other") { "b" } else { "a" }
+    let rows: Vec<html.Html> = []
+    for i in (100 - above)..130 {
+        rows.push(vein"""
+            <li ${vein.key("$room$i")} style="height:40px">$room ${"${i}"}</li>
+            """)
+    }
+    let older = if wall { html.Html.empty() } else {
+        vein"""
+        <li><button @click=${Msg.Above}>Older</button></li>
+        """
+    }
+    let over = if wall {
+        vein"""
+        <button @click=${Msg.Above}>Older</button>
+        """
+    } else { html.Html.empty() }
+    let thread = if path.ends_with("/open") {
+        vein"""
+        <aside>Thread</aside>
+        """
+    } else { html.Html.empty() }
+    // A style is written out in the template: one that is filled in is not kept.
+    let list = if wall {
+        vein"""
+        <ul id="chat" data-v-scroll="bottom">$rows</ul>
+        """
+    } else {
+        vein"""
+        <ul id="chat" data-v-scroll="bottom" style="height:200px;overflow:auto">$older$rows</ul>
+        """
+    }
+    vein"""
+    <div><h1>Chat $room</h1>
+    <p style="position:fixed;top:0;right:0"><a href="$base">Close</a> <a href="$base/open">Open</a> <a href="$base/other">Other</a></p>
+    $over$list$thread</div>
+    """
+}
+
 impl vein.Program<Msg, Api.Reply> for Model {
     fn start() -> Model { Model {} }
 
@@ -303,6 +350,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
                 """
             }
             Page.Expected => expected(m, mut page)
+            Page.Chat(path) => chat(path, m.above)
             Page.Thing => vein"""
                 <article><h1>Thing</h1></article>
                 """
