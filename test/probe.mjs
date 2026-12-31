@@ -130,6 +130,56 @@ ok(
   got[0].kept,
 )
 
+// signing out leaves nothing of the visitor's in the document of any window
+const word = 'eve-only-word'
+const eve = await open('me', 'eve')
+await eve.fill('[aria-label=Note]', word)
+await eve.click('text=Keep')
+await eve.locator('#notes', { hasText: word }).waitFor()
+await eve.fill('[aria-label=Note]', '')
+// Both newly loaded, so that each has the word in what it was started with.
+const eve2 = await eve.context().newPage()
+eve2.setDefaultTimeout(6000)
+eve2.on('pageerror', e => errs.push(e.message))
+const served = await (await eve2.goto(u + 'me')).text()
+await eve.reload()
+for (const w of [eve, eve2]) await w.waitForFunction('window.veinAlive')
+ok('the server starts the page with the visitor’s data', served.split('id="vein-kept">')[1]?.split('</script>')[0].includes(word), served)
+const held = w => w.evaluate(() => ({ text: document.getElementById('vein-kept')?.textContent, all: document.documentElement.outerHTML }))
+for (const w of [eve, eve2]) {
+  const h = await held(w)
+  ok('once read, it is emptied, and its element stays', h.text === '', h.text)
+}
+// The first goes on to another page of the app, and signs out there: going back must not bring the word with it.
+await go(eve, 'Plain', 'Plain')
+await eve.evaluate(() => fetch('/out', { method: 'POST' }))
+await eve2.locator('h1', { hasText: 'nobody' }).waitFor()
+const clear = async (w, when) => {
+  const h = await held(w)
+  ok(`${when}, the word is nowhere in the document`, h.text === '' && !h.all.includes(word), h.all)
+}
+await clear(eve, 'after signing out')
+await clear(eve2, 'in the other window too')
+await eve.goBack()
+await eve.locator('h1', { hasText: 'nobody' }).waitFor()
+await clear(eve, 'going back')
+// Out of the app to a page of its own and back, as the browser does it.
+await eve.goto(u + 'hello')
+await eve.goBack()
+await eve.locator('h1', { hasText: 'nobody' }).waitFor()
+await eve.waitForFunction('window.veinAlive')
+await clear(eve, 'going back from a page that is not the app’s')
+// A browser that kept the whole page shows it again without loading it: this one here does not, so it is told so.
+await eve2.waitForTimeout(300)
+const asked = eve2
+  .waitForRequest(r => new URL(r.url()).pathname === '/_vein/data', { timeout: 6000 })
+  .then(
+    () => true,
+    () => false,
+  )
+await eve2.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+ok('a page the browser kept and shows again asks for what is so now', await asked)
+
 // the app's own pages for no such page and for a failure, drawn so that they run in the browser. A page whose loading
 // stops the app gets no answer at all: test/mistakes.mjs holds that.
 const watched = async path => {

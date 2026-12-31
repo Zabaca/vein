@@ -329,6 +329,8 @@ Ticking a todo in a list of 1,000 takes the server about 0.8 ms, and it sends 0.
 
 A page that is open updates by itself when something it shows is changed on another page or device. The server only tells it to look; the page then fetches its data if that differs, and redraws the rows that changed. What someone is typing stays, except in a field that saves as they type, where the newest save shows.
 
+The data a page is started with is emptied from the document once it has been read, so that it isn't left there after a sign-out. What the page draws changes when the page next asks the server: a live page in sight does so at once.
+
 By default every page hears of every save. In an app with many users, have each page name what it shows, and it hears of nothing else:
 
 ```blood

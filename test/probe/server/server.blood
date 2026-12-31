@@ -155,6 +155,11 @@ layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
             "POST /say" => Store.say(text(req))
             "POST /unsay" => Store.unsay(text(req))
             "POST /ban" => Store.ban(text(req))
+            // Signs the visitor out, and tells the pages that show what was theirs.
+            "POST /out" => {
+                visit.changed("who ${visitor(visit)}")
+                visit.clear_cookie("who")
+            }
             "GET /crash" => { let _ = past_the_end() }
             _ => return .None
         }

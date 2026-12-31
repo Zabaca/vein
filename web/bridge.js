@@ -70,6 +70,9 @@ const named_by = json => {
 // that says `again` and loads it anew.
 export async function mount(root, wasm, { call, stopped: line_said, again: button_said, ...rest } = {}) {
   const server = rest.kept === undefined ? null : rest
+  // What the server drew the page from has been read by now. Left in the document, it could still be read there after
+  // the visitor has signed out. The element stays: `vein/test` waits for a page that has it.
+  if (server) document.getElementById('vein-kept')?.replaceChildren()
   // The first is not made with `new`: browsers refuse that for a large program, which then could not open at all.
   const { module: program, instance: first } = await WebAssembly.instantiate(await (await fetch(wasm)).arrayBuffer(), {})
   const boot = (instance = new WebAssembly.Instance(program, {})) => {
@@ -108,6 +111,8 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
     times = [],
     server_kept = server ? JSON.stringify(server.kept) : null,
     typing_in = null // the field whose typing is being heard
+  // `server_kept` follows what the server says from here on; the first would be held for as long as the page is open.
+  delete server?.kept
 
   const ask_program = (op, a = '', b = '') => {
     const x = put(a),
@@ -1236,7 +1241,13 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   document.addEventListener('visibilitychange', listen)
   document.addEventListener('visibilitychange', peek)
   addEventListener('pagehide', () => line?.close())
-  addEventListener('pageshow', ev => ev.persisted && listen())
+  // One the browser kept whole and shows again, as on going back, may show what is no longer so, or no longer the
+  // visitor's to see: it asks at once.
+  addEventListener('pageshow', ev => {
+    if (!ev.persisted || !server) return
+    listen()
+    follow()
+  })
   return { send: (msg, value) => send(JSON.stringify(msg), value) }
 }
 
