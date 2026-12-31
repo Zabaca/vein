@@ -78,6 +78,8 @@ async function one(body) {
       // Shorter than the test's own time, so that what was waited for is named.
       page.setDefaultTimeout(10_000)
       page.on('pageerror', e => errors.push(e.message))
+      // One that stopped the app's program: the page goes on after it, and only says so.
+      page.on('console', m => m.type() === 'error' && m.text().startsWith('Vein: a mistake stopped') && errors.push(m.text()))
       page.see = what => page.locator(what).first().waitFor()
       await page.goto(new URL(path, app.url).href)
       // A page with state has a script that takes it over, and is not alive before it has.

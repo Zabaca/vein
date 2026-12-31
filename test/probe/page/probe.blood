@@ -2,7 +2,7 @@
 namespace probe
 
 @derive(std.Json, vein.Msg, Eq, Show)
-pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, Draft, Add, Count, Tick, Above, Below, Edit, Edited, Start, Sent, Go, @vein.Msg(save: true) Leave, @vein.Msg(save: true) Save }
+pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, Draft, Add, Count, Tick, Above, Below, Edit, Edited, Start, Sent, Go, Press, Bad, BadDraw, @vein.Msg(save: true) Leave, @vein.Msg(save: true) Save }
 
 @derive(std.Json, Eq, Show)
 pub enum Page {
@@ -35,6 +35,8 @@ pub enum Page {
     Chat(str)
     /// Numbers and colours in styles, one text that has no place there, and a form with a password: see `styles.mjs`.
     Styles
+    /// Planted mistakes that only the browser meets, for `mistakes.mjs`.
+    Faulty
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -49,6 +51,7 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/expected" { return .Some(Page.Expected) }
     if path == "/thing" { return .Some(Page.Thing) }
     if path == "/styles" { return .Some(Page.Styles) }
+    if path == "/faulty" { return .Some(Page.Faulty) }
     if path == "/boom" { return .Some(Page.Boom) }
     if path.starts_with("/chat") || path.starts_with("/wall") { return .Some(Page.Chat(path.clone())) }
     .None
@@ -171,6 +174,8 @@ pub struct Model {
     sent: u64 = 0
     /// With any, the page is a list of these.
     rows: Vec<Odd> = []
+    /// Set by a message after which `draw` makes a mistake.
+    spoiled: bool = false
 }
 
 /// A row with a menu of its own.
@@ -196,6 +201,43 @@ impl vein.Row for When {
         <li ${vein.key("${w.id}")}>${vein.time(w.at)}</li>
         """
     }
+}
+
+/// A component with a mistake in one of its messages.
+pub struct Faulty { taps: u64 }
+
+@derive(std.Json, vein.Msg)
+pub enum FaultyMsg { Tap, Trip }
+
+impl vein.Component<u64, FaultyMsg, Msg> for Faulty {
+    fn start(n: u64) -> Faulty { Faulty { taps: 0 } }
+    fn draw(c: Faulty, n: u64) -> html.Html {
+        vein"""
+        <p><button @click=${FaultyMsg.Tap}>Tap</button> <button @click=${FaultyMsg.Trip}>Trip</button> <b id="taps">${"${c.taps}"}</b></p>
+        """
+    }
+    fn on(mut c: Faulty, n: u64, move msg: FaultyMsg, mut ev: vein.Event, mut page: vein.Tell<Msg>) {
+        match msg {
+            FaultyMsg.Tap => c.taps += 1
+            FaultyMsg.Trip => {
+                let none: [u64] = [1]
+                c.taps = none[c.taps + 1]
+            }
+        }
+    }
+}
+
+/// Its `draw` makes a mistake once [[Msg.BadDraw]] has been run, or when the page's state says so.
+fn faulty(m: Model) -> html.Html {
+    assert !m.spoiled && !m.said.contains("spoil")
+    let said = std.text.join(m.said, "; ")
+    vein"""
+    <section><h1>Faulty</h1>
+    <input aria-label="Draft" value="${m.draft}" @input=${Msg.Draft}> <input aria-label="Loose">
+    <button @click=${Msg.Press}>Press</button> <button @click=${Msg.Bad}>Bad</button> <button @click=${Msg.BadDraw}>Bad draw</button>
+    <button @click=${Msg.Save}>Store</button>
+    <p id="pressed">${"${m.counted}"}</p> <p id="said">$said</p> ${vein.put("faulty", Faulty { taps: 0 }, 0u64)}</section>
+    """
 }
 
 /// A line of preformatted text, with white space between its elements.
@@ -448,6 +490,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Page.Expected => expected(m, mut page)
             Page.Chat(path) => chat(path, m.above)
             Page.Styles => styles(m, mut page)
+            Page.Faulty => faulty(m)
             Page.Thing => vein"""
                 <article><h1>Thing</h1></article>
                 """
@@ -503,6 +546,12 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.Edited => m.editing = false
             Msg.Start => m.started = true
             Msg.Sent => m.sent += 1
+            Msg.Press => m.counted += 1
+            Msg.Bad => {
+                let l: [u64] = [1]
+                m.counted = l[m.counted + 1]
+            }
+            Msg.BadDraw => m.spoiled = true
             Msg.Go => ev.visit("/plain")
             Msg.Leave => ev.visit("/x")
             // Only the server keeps something, so what it answers is new to the page.
@@ -532,6 +581,7 @@ fn answer(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 {
         vein.has(mut part, Search {})
         vein.has(mut part, Leaver {})
         vein.has(mut part, Meter {})
+        vein.has(mut part, Faulty { taps: 0 })
     }
 }
 

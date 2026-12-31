@@ -34,17 +34,50 @@ const MISFIT = 1
 // How long a call to a server function, or a save, is waited for.
 const LIMIT = 30_000
 
+// A mistake such as reading past the end of a list is a trap: it ends the program where it stands, and leaves its memory
+// half changed. The page starts it again. The kinds, by the number the program leaves behind:
+const TRAPS = {
+  1: 'a number out of range, such as one below zero',
+  2: 'a division by zero',
+  3: 'a shift by too many bits',
+  4: 'reading past the end of a list or text',
+  5: 'a `requires` that did not hold',
+  6: 'an `ensures` that did not hold',
+  7: 'no memory left',
+  9: 'a failed `assert`',
+  10: 'a failed `assert`',
+}
+// Those that run the app's own code for something new: what a mistake takes back.
+const MESSAGES = new Set([SEND, FAILED, REPLY, BACK, PART_SEND, PART_REPLY])
+// Those that leave the program as it was, or only change what it has drawn: not done again after a mistake.
+const PASSING = new Set([OPEN, HTML, READ, SAVES, ROWS, MARK, WHY])
+// A variant's name, without what it carries.
+const named_by = json => {
+  try {
+    const v = JSON.parse(json)
+    return typeof v === 'string' ? v : Object.keys(v)[0]
+  } catch {
+    return '?'
+  }
+}
+
 // With `{ kept, act, data, call, live }`, `root` already holds the page the server drew from `kept` (its saved
 // state, a list of texts): the app starts from the same state, finds nothing to change, and just begins to listen.
 // `upload` is where files go. `live` keeps a connection open on which the server says when to look for changes made elsewhere; leave it out for none.
 // Without a server, `call` may be a function that answers the app's server functions in its place; its second
 // argument finds the file behind an id.
-export async function mount(root, wasm, { call, ...rest } = {}) {
+// After three mistakes in ten seconds, or one that starting again doesn't mend, the page shows `stopped` with a button
+// that says `again` and loads it anew.
+export async function mount(root, wasm, { call, stopped: line_said, again: button_said, ...rest } = {}) {
   const server = rest.kept === undefined ? null : rest
-  const {
-    instance: { exports: e },
-  } = await WebAssembly.instantiate(await (await fetch(wasm)).arrayBuffer(), {})
-  e.__wasm_call_ctors?.()
+  // The first is not made with `new`: browsers refuse that for a large program, which then could not open at all.
+  const { module: program, instance: first } = await WebAssembly.instantiate(await (await fetch(wasm)).arrayBuffer(), {})
+  const boot = (instance = new WebAssembly.Instance(program, {})) => {
+    const { exports } = instance
+    exports.__wasm_call_ctors?.()
+    return exports
+  }
+  let e = boot(first)
   let rendering = false
   const tpl = document.createElement('template')
 
@@ -60,7 +93,23 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     if (n) e.blood_free(p, n)
   }
 
-  const run = (op, a = '', b = '') => {
+  // What leads to the program as it is now: a copy of its memory, or none for a new one, and what it was asked since.
+  // `recent` is what it was asked since the page was last drawn from it.
+  let image = null,
+    done = [],
+    recent = [],
+    weight = 0
+  // `broken`: a mistake ended the program and it isn't started again yet. `stopped`: it won't be.
+  let broken = false,
+    stopped = false,
+    recovering = false,
+    started = false,
+    mistakes = 0,
+    times = [],
+    server_kept = server ? JSON.stringify(server.kept) : null,
+    typing_in = null // the field whose typing is being heard
+
+  const ask_program = (op, a = '', b = '') => {
     const x = put(a),
       y = put(b),
       answer = e.vein(op, app, ...x, ...y, 0, 0)
@@ -68,19 +117,181 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     drop(y)
     return op === OPEN ? answer : Number(answer)
   }
+  // 0 when the program stopped over it, or has before.
+  const run = (op, a = '', b = '') => {
+    if (broken || stopped) return 0
+    try {
+      const answer = ask_program(op, a, b)
+      if (!PASSING.has(op)) recent.push([op, a, b])
+      if (op === RESTORE || op === VISIT) server_kept = a
+      return answer
+    } catch (err) {
+      mistake(err, op, a, b)
+      return 0
+    }
+  }
   // Runs an op that answers with a text.
   const text = op => read(run(op))
   const read = n => {
-    if (!n) return ''
-    const p = e.blood_alloc(n, 16) >>> 0
-    if (!p) throw Error('out of memory')
-    e.vein(READ, app, 0, 0, 0, 0, p, n)
-    const s = dec.decode(new Uint8Array(e.memory.buffer, p, n))
-    e.blood_free(p, n)
-    return s
+    if (!n || broken || stopped) return ''
+    try {
+      const p = e.blood_alloc(n, 16) >>> 0
+      if (!p) throw Error('out of memory')
+      e.vein(READ, app, 0, 0, 0, 0, p, n)
+      const s = dec.decode(new Uint8Array(e.memory.buffer, p, n))
+      e.blood_free(p, n)
+      return s
+    } catch (err) {
+      mistake(err, READ)
+      return ''
+    }
   }
   let app = 0n
-  app = run(OPEN)
+
+  // What the page was doing, for the console: never with what was typed.
+  function doing(op, a, b) {
+    if (!started) return 'while starting'
+    if (op === SEND || op === FAILED) return `in the message ${named_by(a)}`
+    if (op === PART_SEND) return `in the message ${named_by(named_by_first(b))} of the component "${a}"`
+    if (op === REPLY || op === PART_REPLY) return 'in what the app does with the answer of a server function'
+    if (op === RESTORE || op === VISIT) return 'taking what the server sent'
+    if (op === BACK) return 'going back after a save that failed'
+    const last = recent.findLast(([op]) => op === SEND || op === PART_SEND)
+    return `while drawing${last ? ` after the message ${named_by(last[0] === SEND ? last[1] : named_by_first(last[2]))}` : ''}`
+  }
+  const named_by_first = json => {
+    try {
+      return JSON.parse(json)[0]
+    } catch {
+      return ''
+    }
+  }
+  // Says what went wrong and where, as far as the program tells: its kind, and in a build that kept the names of its
+  // functions (`vein dev`) the function, whose file and line the dev server knows.
+  async function report(err, what, method) {
+    let kind = err?.message ?? String(err)
+    if (err instanceof WebAssembly.RuntimeError && e.__blood_last_trap_ptr) {
+      const code = new Uint32Array(e.memory.buffer, e.__blood_last_trap_ptr() >>> 0, 1)[0]
+      kind = TRAPS[code] ?? (code ? `trap ${code}` : kind)
+    }
+    const fn = String(err?.stack).match(/blood\$(?!vein_|std|html_)([^\s$@()]+)\$[0-9a-f]{32}/)?.[1]
+    let where = ''
+    if (fn) {
+      const at = await window.veinWhere?.(fn, method).catch(() => '')
+      const name = fn.slice(fn.indexOf('.') + 1).replace(/_[0-9a-f]{20,}$/, '')
+      const impl = name.match(/_for_(\w+?)_[0-9a-f]+$/)?.[1]
+      where = ` In ${impl ? `the code for ${impl}` : name}${at ? `, ${at}` : ''}.`
+    }
+    const words = `Vein: a mistake stopped the page's program: ${kind}, ${what}.${where}`
+    console.error(words)
+    dispatchEvent(new CustomEvent('vein-mistake', { detail: words }))
+  }
+
+  function mistake(err, op, a = '', b = '') {
+    broken = true
+    mistakes++
+    const method = op === SEND ? 'on' : op === HTML || op === ROWS ? 'draw' : op === FAILED ? 'failed' : op === REPLY ? 'reply' : ''
+    report(err, doing(op, a, b), method)
+    const now = performance.now()
+    times = [...times.filter(t => now - t < 10_000), now]
+    if (recovering || times.length >= 3) stop()
+    // One met while the page is being patched waits for that to end.
+    else if (!rendering) recover(op)
+    else failed_at = op
+  }
+  let failed_at = null
+
+  // Starts the program again as it was before the message that failed, with what the server last sent. Where that
+  // can't be had, from the page's own data. Then draws the whole page from it, which leaves the fields as they are.
+  function recover(op) {
+    failed_at = null
+    broken = false
+    recovering = true
+    const fields = [...root.querySelectorAll('input, textarea')]
+      .filter(el => !/^(checkbox|radio|file|button|submit|reset|hidden|image)$/.test(el.type))
+      .map(el => [el, el.value, el.selectionStart, el.selectionEnd])
+    // The message that failed is the one that was being run, or the last before a draw that failed.
+    const cut = MESSAGES.has(op) ? -1 : recent.findLastIndex(([op]) => MESSAGES.has(op)),
+      keep = cut < 0 ? recent : [...recent.slice(0, cut), ...recent.slice(cut).filter(([op]) => op === RESTORE || op === VISIT)]
+    // The files picked for it are not the next message's.
+    if (keep.at(-1)?.[0] === FILES) keep.pop()
+    let afresh = !started
+    const begin = copy => {
+      e = boot()
+      if (copy) {
+        const more = copy.byteLength - e.memory.buffer.byteLength
+        if (more > 0) e.memory.grow(more / 65536)
+        new Uint8Array(e.memory.buffer).set(new Uint8Array(copy))
+      } else app = ask_program(OPEN)
+    }
+    try {
+      try {
+        if (afresh) throw Error('nothing to go back to')
+        begin(image)
+        for (const [op, a, b] of [...done, ...keep]) ask_program(op, a, b)
+        // What an op left waiting to be read would be read instead of the page.
+        e.vein(READ, app, 0, 0, 0, 0, 0, 0)
+        recent = keep
+      } catch {
+        afresh = true
+        image = null
+        done = []
+        recent = []
+        begin(null)
+        if (server_kept !== null) run(RESTORE, server_kept)
+      }
+    } catch (err) {
+      report(err, 'while starting again', '')
+      return stop()
+    }
+    given = new WeakMap()
+    render(undefined, true)
+    recovering = false
+    if (stopped) return
+    // What was typed is kept, also where the program has not heard it, as with a message about typing that failed.
+    for (const [el, value, from, to] of fields) {
+      if (!el.isConnected || el.value === value || !(afresh || el === typing_in)) continue
+      el.value = value
+      if (from !== null) el.setSelectionRange(from, to)
+      if (afresh) el.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  }
+  // Once the page shows what the program has, a mistake later goes back to here.
+  function commit() {
+    if (broken || stopped) return
+    started = true
+    for (const [, a, b] of recent) weight += a.length + b.length
+    done.push(...recent)
+    recent = []
+    // So that there is never much to do again.
+    if (done.length < 100 && weight < 1 << 19) return
+    image = e.memory.buffer.slice(0)
+    done = []
+    weight = 0
+  }
+  // No more: the page says so, once, and asks the server nothing further.
+  let bar = null
+  function stop() {
+    stopped = true
+    line?.close()
+    clearTimeout(peeking)
+    if (bar) return
+    bar = document.createElement('div')
+    bar.id = 'vein-stopped'
+    bar.setAttribute('role', 'alert')
+    bar.style.cssText =
+      'position:fixed;inset:0 0 auto;z-index:2147483647;padding:12px 16px;background:#fff;color:#111;border-bottom:3px solid #c0262c;font:16px/1.5 system-ui,sans-serif;text-align:center'
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = button_said ?? 'Load again'
+    // Saves under way go first, or they would be lost.
+    button.onclick = async () => {
+      await saved()
+      location.reload()
+    }
+    bar.append(line_said ?? 'This page has stopped. Load it again.', ' ', button)
+    document.body.append(bar)
+  }
 
   // The shapes the app has told of, by their numbers, and reading its rows that are sent as values: see `page.blood`.
   const shapes = new Map()
@@ -129,10 +340,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     }
   }
   // The page as the app drew it just now; `n` is what `HTML` answered.
+  // Answers whether there is something to patch from: not where the program stopped over it.
   function drawing(n) {
+    if (!n) return false
     const html = read(n - 1)
     take_rows()
+    if (broken || stopped) return false
     draft(html)
+    return true
   }
 
   // What is on the page now, list by list: the rows a note from the app can stand for.
@@ -160,7 +375,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       }
       if (given.get(host) !== from) {
         given.set(host, from)
-        fill_part(host, read(run(PART, name, from)))
+        const got = run(PART, name, from)
+        if (got) fill_part(host, read(got))
       }
       put_content(host)
     }
@@ -186,9 +402,9 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
 
   // Answers whether a new `autofocus` element took the focus. With `part`, only that component is patched, not the page.
-  function render(part) {
-    const n = part ? 1 : run(HTML)
-    if (!n) return
+  function render(part, whole) {
+    const n = part ? 1 : run(HTML, whole ? 'whole' : '')
+    if (!n) return commit()
     const focused = document.activeElement,
       row = root.contains(focused) && focused.closest('[data-v-key]')
     const up = []
@@ -201,21 +417,19 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     rendering = true
     try {
       if (part) fill_part(...part)
-      else {
-        drawing(n)
+      else if (drawing(n)) {
         children(root, tpl.content)
         // A row the app left out isn't where it was, as when the element around its list was replaced.
-        if (lost) {
-          drawing(run(HTML, 'whole'))
-          children(root, tpl.content)
-        }
+        if (lost && drawing(run(HTML, 'whole'))) children(root, tpl.content)
       }
       parts()
       local_times()
+      commit()
     } finally {
       rendering = false
       drawn = []
     }
+    if (failed_at !== null) return recover(failed_at)
     // One in content that isn't shown can't have it.
     if (fresh?.checkVisibility?.() === false) fresh = null
     // The button that was clicked made way for a new one in its place.
@@ -363,7 +577,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     const got = read(n)
     if (!got) return // it has gone
     const [html, id, calls, to, ...told] = JSON.parse(got)
+    const before = mistakes
     render([host, html])
+    // What failed is not asked of the server either.
+    if (mistakes !== before) return
     for (const m of told) send(m)
     const part = { name: host.getAttribute('data-v-c'), id }
     for (const c of JSON.parse(calls)) {
@@ -396,10 +613,13 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   function send(msg, value = '', typing = false, picked = []) {
     if (picked.length) run(FILES, JSON.stringify(picked.map(name)))
+    const before = mistakes
     if (run(SEND, msg, value) === MISFIT)
       console.error(`Vein: the page has no message ${msg}. A component must tell one of the page’s own.`)
     const to = text(TO)
     render()
+    // A message that failed is not saved, and asks and goes nowhere.
+    if (mistakes !== before || stopped) return
     if (server && run(SAVES, msg)) keep(msg, value, typing)
     for (const c of JSON.parse(text(CALLS) || '[]')) {
       const has = files_of(c)
@@ -511,9 +731,15 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   }
   // Fills in the server's fields, for `render` to show. A state this app can't read comes from a newer server: load its page and app.
   function fill(op, { title, kept }) {
+    const before = mistakes
     if (run(op, JSON.stringify(kept)) === MISFIT) {
       console.error(`Vein: ${text(WHY)}`)
       location.reload()
+      return false
+    }
+    // The program still has the page before, and what is done there would be saved as this one's: the server draws it.
+    if (op === VISIT && mistakes !== before) {
+      if (!stopped) location.reload()
       return false
     }
     document.title = title
@@ -587,6 +813,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     posting = false
     for (const [msg, value] of failed) run(FAILED, msg, value)
     if (failed.length || stale) render()
+    // The app can't say it any more.
+    if (stopped && failed.length) bar.append(' What you did last was not saved.')
     // One that seems to have failed may have run.
     if (failed.length && server?.live) behind = true
     for (const go of idle.splice(0)) go(!failed.length)
@@ -642,13 +870,13 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     off = false, // to an address that is no page of the app, which nothing here may get in the way of
     turn = 0 // counts saves and visits: what was fetched before one is out of date after it
   async function follow() {
-    if (problem === '500') return
+    if (problem === '500' || stopped) return
     behind = true
     if (following) return again()
     following = true
     let pause = 2000
     // A save or a visit under way comes first, and starts this again when it is done.
-    while (behind && !posting && !leaving) {
+    while (behind && !posting && !leaving && !stopped) {
       behind = false
       const mine = turn,
         d = await load(here, problem ? '' : text(MARK))
@@ -685,7 +913,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
   function listen(there) {
     line?.close()
     line = null
-    if (!server?.live || problem === '500' || document.visibilityState === 'hidden') return
+    if (!server?.live || stopped || problem === '500' || document.visibilityState === 'hidden') return
     const mine = (line = new EventSource(`${server.live}?${new URLSearchParams({ page: here, by: me, at: problem ? '' : text(MARK) })}`))
     mine.onmessage = follow
     let opened = false
@@ -715,7 +943,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     peeked = false
   function peek() {
     clearTimeout(peeking)
-    if (!server) return
+    if (!server || stopped) return
     if (document.visibilityState !== 'hidden') {
       if (peeked) document.title = shown
       peeked = false
@@ -753,7 +981,8 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     render()
   }
   async function visit(href, y, hops = 0) {
-    if (new URL(href, location.href).origin !== location.origin) return location.assign(href)
+    // A page that has stopped can draw no other: the browser loads it.
+    if (stopped || new URL(href, location.href).origin !== location.origin) return location.assign(href)
     const mine = ++asked
     const url = new URL(href, location.href),
       path = url.pathname + url.search
@@ -847,7 +1076,7 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     addEventListener('popstate', ev => visit(location.href, ev.state?.y ?? 0))
     root.addEventListener('click', ev => {
       const a = ev.target.closest?.('a[href]')
-      if (!a || ev.defaultPrevented || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return
+      if (stopped || !a || ev.defaultPrevented || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return
       if (a.target || a.hasAttribute('download') || a.origin !== location.origin || a.hash) return
       ev.preventDefault()
       visit(a.href)
@@ -875,9 +1104,10 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
           value = type === 'keydown' && name !== key ? ev.key : (from[0]?.value ?? ''),
           host = owner(el)
         if (type === 'click' && el.matches(PRESSED)) clicked = el
+        if (type === 'input') typing_in = ev.target
         if (host) tell(host, msg, value, picked)
         else send(msg, value, type === 'input', picked)
-        clicked = null
+        clicked = typing_in = null
         // So that picking the same file again is a change too. One in a form stays for the form to send.
         if (type === 'change' && picked.length && !ev.target.form?.closest('[data-v-submit]')) ev.target.value = ''
         return
@@ -945,11 +1175,14 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
     if (host) tell(host, el.getAttribute('data-v-reorder'), key, [])
     else send(el.getAttribute('data-v-reorder'), key)
   })
+  // Only now, with all that a mistake in starting it would call on in place.
+  app = run(OPEN)
   // What was typed into the server's page before the app was here to hear it.
   const early = []
   if (server) {
-    if (run(RESTORE, JSON.stringify(server.kept)) === MISFIT) throw Error(text(WHY))
+    // Before the program: should it stop over its state, the page is drawn anew at once.
     strip(root)
+    if (run(RESTORE, server_kept) === MISFIT) throw Error(text(WHY))
     for (const el of root.querySelectorAll('input, textarea'))
       if (el.type === 'file' ? el.files.length : el.value !== el.defaultValue)
         early.push([

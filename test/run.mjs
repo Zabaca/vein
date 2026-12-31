@@ -85,6 +85,7 @@ const together = [
   ['components.mjs'],
   ['styles.mjs'],
   ['dialogs.mjs'],
+  ['stops.mjs'],
   ['test', './waiting.test.mjs'],
   ['test', './leftovers.test.mjs'],
   ['test', './events.test.mjs'],

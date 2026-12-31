@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'path'
 import { members, packages, samePin, Stop } from './app.mjs'
 import { command, halves, native, root, wasm as browser } from './blood.mjs'
 import { refusal, whichHole } from './templates.mjs'
+import { where } from './where.mjs'
 
 // `app` is the app's folder, `web` its folder of browser files, `page` and `server` the names of its two packages.
 export function dev({ app, page, server, web, port, database }) {
@@ -86,7 +87,8 @@ export function dev({ app, page, server, web, port, database }) {
       return tell()
     }
     const [w, s] = await halves(
-      () => browser(page, join(out, 'app.wasm'), { cwd: app, flags }),
+      // With the names of its functions, so that a mistake that stops the page can say which it was in.
+      () => browser(page, join(out, 'app.wasm'), { cwd: app, flags: [...flags, '--symbols'] }),
       () => native(server, join(out, 'server'), { cwd: app, flags }),
     )
     const built = performance.now(),
@@ -167,6 +169,13 @@ try {
 const box = document.createElement('pre')
 box.id = 'vein-dev-error'; box.setAttribute('role', 'alert')
 box.style.cssText = 'position:fixed;inset:auto 0 0;z-index:99999;margin:0;max-height:60vh;overflow:auto;padding:16px;background:#1d1b1a;color:#ffb4b8;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;border-top:3px solid #ff6b72'
+let built = null, mistake = null
+const show = () => {
+  box.textContent = built ?? mistake ?? ''
+  if (box.textContent) document.body.append(box); else box.remove()
+}
+window.veinWhere = (fn, method) => fetch('/_dev/where?' + new URLSearchParams({ fn, method })).then(r => r.text())
+addEventListener('vein-mistake', e => { mistake = e.detail; show() })
 new EventSource('/_dev/events').onmessage = e => {
   const s = JSON.parse(e.data)
   if (s.build !== mine.build && !s.error) {
@@ -175,8 +184,8 @@ new EventSource('/_dev/events').onmessage = e => {
     return location.reload()
   }
   if (String(s.css) !== mine.css) { mine.css = s.css; for (const l of document.querySelectorAll('link[rel=stylesheet]')) l.href = l.href.split('?')[0] + '?' + s.css }
-  box.textContent = s.error ?? ''
-  if (s.error) document.body.append(box); else box.remove()
+  built = s.error
+  show()
 }}`
   const tag = () => `<script src="/_dev/client.js" data-build="${session + build}" data-css="${css}"></script>`
   const plain = { 'cache-control': 'no-store' }
@@ -203,6 +212,8 @@ new EventSource('/_dev/events').onmessage = e => {
       if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.get('host') ?? '')) return new Response(null, { status: 421 })
       const url = new URL(req.url)
       if (url.pathname === '/_dev/client.js') return new Response(client, { headers: { ...plain, 'content-type': 'text/javascript' } })
+      if (url.pathname === '/_dev/where')
+        return new Response(where(app, url.searchParams.get('fn') ?? '', url.searchParams.get('method') ?? ''), { headers: plain })
       if (url.pathname === '/_dev/events') {
         let mine
         return new Response(

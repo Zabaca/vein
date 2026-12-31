@@ -423,7 +423,11 @@ A value of a wrong type in any other hole is the compiler's to refuse, and it na
 
 ### Traps
 
-Reading past the end of a list, a number below zero or a failed `assert` is a trap, and in Blood 0.0.25 a trap ends the whole program: it can't be caught for one request. So `serve` runs your program twice. One process has your app in it, listens on the port and answers your visitors. The other only watches it, and starts it again when it stops, within a quarter of a second.
+Reading past the end of a list, a number below zero or a failed `assert` is a trap, and in Blood 0.0.25 a trap ends the whole program: it can't be caught for one request.
+
+**In the browser** `bridge.js` starts the page's program again, as it was before the message that failed, and draws the page from it: what is typed stays, and the next press works. That message is not saved and asks the server nothing; saves already waiting are sent as usual. The console names the kind of mistake, and whether the page was starting, drawing or running a message, by its name. In `vein dev` it shows at the bottom of the page too, with the file and the line the function begins on (Blood 0.0.25 keeps no line numbers in WebAssembly). If starting again fails too, or three mistakes come within ten seconds, the page shows "This page has stopped. Load it again." with a button that does. An app writes its own with `mount(root, wasm, { ..., stopped: 'the line', again: 'the button' })`.
+
+**On the server** `serve` runs your program twice. One process has your app in it, listens on the port and answers your visitors. The other only watches it, and starts it again when it stops, within a quarter of a second.
 
 **What is cut off** is everything that was being answered at that moment, for every visitor and not only the one who met the mistake:
 
