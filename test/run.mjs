@@ -2,7 +2,8 @@
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { availableParallelism } from 'os'
 import { join } from 'path'
-import { halves, native, root, wasm } from '../tools/blood.mjs'
+import { root } from '../tools/blood.mjs'
+import { build } from './build.mjs'
 import { limited, out } from './lib.mjs'
 
 rmSync(out, { recursive: true, force: true })
@@ -11,32 +12,7 @@ const page = join(out, 'static'),
   files = join(server, 'files'),
   probe = join(out, 'probe')
 for (const d of [page, files, join(probe, 'files')]) mkdirSync(d, { recursive: true })
-// One after the other for each kind: the compiler gives up on a build when enough others start.
-const each = async (...builds) => {
-  for (const build of builds) {
-    const r = await build()
-    if (r.code) return r
-  }
-  return { code: 0 }
-}
-const built = await halves(
-  () =>
-    each(
-      () => wasm('todo', 'test-out/static/todo.wasm'),
-      () => wasm('counter', 'test-out/static/counter.wasm'),
-      () => wasm('probe', 'test-out/probe/files/probe.wasm'),
-    ),
-  () =>
-    each(
-      () => native('todoserver', 'test-out/server/todoserver'),
-      () => native('probeserver', 'test-out/probe/probeserver'),
-    ),
-)
-for (const { code, text } of built)
-  if (code) {
-    console.error(text)
-    process.exit(1)
-  }
+await build()
 const bundle = await Bun.build({
   entrypoints: [join(root, 'test/react.jsx')],
   outdir: page,

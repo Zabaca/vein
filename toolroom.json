@@ -1,5 +1,6 @@
 {
   "checks": ["bun tools/check.mjs"],
   "sandbox": "large",
+  "build": ["blood pkg fetch", "bun test/build.mjs --beforehand"],
   "places": [{ "name": "production", "address": "https://vein.zabaca.com", "by_itself": true }]
 }
