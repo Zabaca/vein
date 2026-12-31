@@ -5,6 +5,7 @@ import { watch, mkdirSync, rmSync, copyFileSync, readdirSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { members, packages, samePin, Stop } from './app.mjs'
 import { command, halves, native, root, wasm as browser } from './blood.mjs'
+import { refusal, whichHole } from './templates.mjs'
 
 // `app` is the app's folder, `web` its folder of browser files, `page` and `server` the names of its two packages.
 export function dev({ app, page, server, web, port, database }) {
@@ -78,6 +79,12 @@ export function dev({ app, page, server, web, port, database }) {
     // A change to a package.blood can change what is needed, and which Vein is named.
     samePin(app)
     await packages(app)
+    const refused = refusal(app)
+    if (refused) {
+      error = refused
+      console.log(`\n${error}\n`)
+      return tell()
+    }
     const [w, s] = await halves(
       () => browser(page, join(out, 'app.wasm'), { cwd: app, flags }),
       () => native(server, join(out, 'server'), { cwd: app, flags }),
@@ -86,7 +93,8 @@ export function dev({ app, page, server, web, port, database }) {
       took = () => ((performance.now() - from) / 1000).toFixed(1) + ' s'
     if (w.code || s.code) {
       // A mistake in shared code breaks both the same way.
-      error = [...new Set([w.code && w.text, s.code && s.text].filter(Boolean))].join('\n\n') || 'The build failed without saying why.'
+      const said = [...new Set([w.code && w.text, s.code && s.text].filter(Boolean))].join('\n\n')
+      error = whichHole(said, app) || 'The build failed without saying why.'
       console.log(`\n${error}\n`)
       return tell()
     }

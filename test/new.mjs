@@ -161,6 +161,32 @@ try {
   await p.locator('#vein-dev-error').waitFor()
   ok('a mistake is shown and the last working version stays', (await p.textContent('h1')) === 'Changed while running')
   await p.screenshot({ path: join(out, 'new-mistake.png') })
+  const box = p.locator('#vein-dev-error'),
+    says = async text => {
+      await box.filter({ hasText: text }).waitFor()
+      return box.textContent()
+    },
+    lineOf = (text, needle) => text.slice(0, text.indexOf(needle)).split('\n').length,
+    misspelled = source.replace('@click=', '@dblclick=')
+  writeFileSync(page, misspelled)
+  const unknown = await says('no event `@dblclick`')
+  ok(
+    'vein dev: an event Vein hasn’t is shown at its line, and the last working version stays',
+    unknown.includes(`app/app.blood:${lineOf(misspelled, '@dblclick')}:`) && (await p.textContent('h1')) === 'Changed while running',
+    unknown,
+  )
+  await p.screenshot({ path: join(out, 'new-event.png') })
+  const refused = await run(['bun', 'run', 'build'], app)
+  ok('vein build: an event Vein hasn’t is refused', refused.code !== 0 && refused.text.includes('no event `@dblclick`'), refused.text)
+  const wrongType = source.replace('Hello from my-app', '${m}')
+  writeFileSync(page, wrongType)
+  const typed = await says('vein.Hole')
+  ok(
+    'vein dev: a wrong type in a hole is given the hole’s own line too',
+    typed.includes(`the hole of that type is at app/app.blood:${lineOf(wrongType, '${m}')}:`),
+    typed,
+  )
+  writeFileSync(page, source)
   ok('no page errors', !errs.length, errs)
 
   const other = '0'.repeat(40),

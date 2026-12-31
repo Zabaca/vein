@@ -6,6 +6,7 @@ import { parseArgs } from 'util'
 import { findApp, needs, own, packages, samePin, Stop } from './app.mjs'
 import { halves, native, root, wasm } from './blood.mjs'
 import { dev } from './dev.mjs'
+import { refusal, whichHole } from './templates.mjs'
 import { runTests } from './tests.mjs'
 
 const USAGE = `usage:
@@ -79,6 +80,8 @@ async function build({ app, page, server, web }, into = 'dist') {
   const dist = join(app, into),
     files = join(dist, 'files'),
     fresh = join(dist, '.new')
+  const refused = refusal(app)
+  if (refused) throw new Stop(refused)
   rmSync(fresh, { recursive: true, force: true })
   mkdirSync(fresh, { recursive: true })
   const done = await halves(
@@ -89,7 +92,7 @@ async function build({ app, page, server, web }, into = 'dist') {
   const wrong = [...new Set(done.filter(r => r.code).map(r => r.text))]
   if (wrong.length) {
     rmSync(fresh, { recursive: true, force: true })
-    throw new Stop(wrong.join('\n\n') || 'The build failed without saying why.')
+    throw new Stop(whichHole(wrong.join('\n\n'), app) || 'The build failed without saying why.')
   }
   mkdirSync(files, { recursive: true })
   // Vein's own files go in after the app's, so that theirs are the ones of this version.

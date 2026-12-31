@@ -35,6 +35,10 @@ pub struct Template {
     priv inner: html.Interpolator
     /// Inside `@click=`: the next hole must be a message, and the quote opened here needs closing.
     priv handler: bool = false
+    /// The `@..=` the last chunk ended in when it is no event Vein takes, for the server to name if a message follows.
+    priv wrong: str = ""
+    /// What goes after the template, for the server: see [[write_msg]].
+    priv note: str = ""
     /// Not 0 while [[Page.each]] draws a row in the browser. The template then writes `out` itself, the same HTML as
     /// `html` would, and keeps it in two parts too, so that the page can be handed the values alone: its fixed text,
     /// with a NUL where each value goes, and the values, a NUL after each. It escapes plain text and plain attributes,
@@ -442,18 +446,39 @@ pub fn Template.lit(mut b: Template, chunk: str) {
         b.emit("\"")
         b.handler = false
     }
-    if !chunk.ends_with("=") { b.emit(chunk); return }
-    for i in 0..EVENTS.len() {
-        let tail = " @${EVENTS[i]}="
-        if chunk.ends_with(tail) {
-            let head: str = chunk[0..chunk.len() - tail.len()]
+    if !b.wrong.is_empty() { b.wrong = "" }
+    let at = written_event(chunk)
+    if at == chunk.len() { b.emit(chunk); return }
+    let bytes: [u8] = chunk
+    let before = if at > 0 { bytes[at - 1] } else { 0u8 }
+    if chunk.ends_with("=") && (before == ' ' || before == 10 || before == 9 || before == 13) {
+        for i in 0..EVENTS.len() {
+            if chunk[at..chunk.len()] != "@${EVENTS[i]}=" { continue }
+            let head: str = chunk[0..at - 1]
             b.emit(head)
             b.emit(" data-v-${EVENTS[i]}=\"")
             b.handler = true
             return
         }
     }
+    b.wrong = chunk[at..chunk.len()].clone()
     b.emit(chunk)
+}
+
+/// Where the `@name=` that `chunk` ends in begins, quotes and spaces around the `=` or not; its length where it ends in none.
+priv fn written_event(chunk: str) -> u64 {
+    let bytes: [u8] = chunk
+    let end = bytes.len()
+    while end > 0 && (bytes[end - 1] == '"' || bytes[end - 1] == 39 || bytes[end - 1] == ' ') { end -= 1 }
+    if end == 0 || bytes[end - 1] != '=' { return bytes.len() }
+    end -= 1
+    while end > 0 && bytes[end - 1] == ' ' { end -= 1 }
+    while end > 0 {
+        let c = bytes[end - 1]
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') { break }
+        end -= 1
+    }
+    if end > 0 && bytes[end - 1] == '@' { end - 1 } else { bytes.len() }
 }
 
 pub fn Template.val<T: Hole>(mut b: Template, v: T) { Hole.write(v, mut b) }
@@ -461,8 +486,13 @@ pub fn Template.val<T: Hole>(mut b: Template, v: T) { Hole.write(v, mut b) }
 pub fn Template.finish(move b: Template) -> html.Html {
     let t = move b
     if t.handler { t.emit("\"") }
-    let Template { inner, log, bad, out, shape, vals, at, foreign, .. } = t
-    if log == 0 { return html.Interpolator.finish(move inner) }
+    let Template { inner, log, bad, out, shape, vals, at, foreign, note, .. } = t
+    if log == 0 {
+        let done = html.Interpolator.finish(move inner)
+        if note.is_empty() { return done }
+        // After the template, not in the tag: `html` gives nothing back for a comment there.
+        return html.Html.raw_trusted("${html.Html.as_str(done)}$note")
+    }
     let unsure = bad || at != .Text || foreign != 0
     if opened(log) is .Some(r) {
         if unsure { r.bad = true }
@@ -472,10 +502,38 @@ pub fn Template.finish(move b: Template) -> html.Html {
     html.Html.raw_trusted(move out)
 }
 
-/// Writes a message into an `@event=` hole. Anywhere else, a misspelled event included, it traps: the
-/// alternative is a button that silently does nothing.
+/// Writes a message into an `@event=` hole. Anywhere else, a misspelled event included, the page can't go out: the
+/// alternative is a button that silently does nothing. The browser traps here. The server can't say why from here, so it
+/// leaves a note after the template, which `vein.server` reads ([[vein.refused]]) before it sends anything.
 pub fn write_msg<M: std.Json>(msg: M, mut b: Template) {
-    assert b.handler
+    if !b.handler {
+        assert std.os.target_os() != 3u8
+        b.note = "$NOTE${b.wrong}-->"
+        return
+    }
     let json = std.json.encode(msg)
     if b.log != 0 { b.value(json) } else { b.inner.text(json) }
+}
+
+// No value in a page can write this: `<` is always escaped there.
+priv const NOTE: str = "<!--vein-no-event "
+
+/// Why a page the server drew can't be sent: a message in it follows no event Vein has.
+pub fn refused(body: html.Html) -> Option<str> {
+    let text = html.Html.as_str(body)
+    let at = text.find(NOTE) catch { _ => return .None }
+    let rest: str = text[at + NOTE.len()..text.len()].clone()
+    let end = rest.find("-->") catch { _ => return .None }
+    let written: str = rest[0..end].clone()
+    if written.is_empty() {
+        return .Some("Vein: a message in the page follows no event. Write it as @click=${"$"}{..}, with one of the events Vein has.")
+    }
+    let name_end = written.find("=") catch { _ => written.len() }
+    let name: str = std.text.trim(written[0..name_end]).clone()
+    for i in 0..EVENTS.len() {
+        if name == "@${EVENTS[i]}" {
+            return .Some("Vein: `$name` in the page is written wrong. Write $name=${"$"}{..}, without quotes or spaces.")
+        }
+    }
+    .Some("Vein: the page has `$name`, and Vein has no such event.")
 }

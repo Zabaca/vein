@@ -86,6 +86,7 @@ const together = [
   ['dialogs.mjs'],
   ['test', './waiting.test.mjs'],
   ['test', './leftovers.test.mjs'],
+  ['test', './events.test.mjs'],
 ]
 // SKIP names checks to leave out, such as SKIP=dev.mjs.
 const skip = (process.env.SKIP ?? '').split(',')

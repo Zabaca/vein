@@ -39,3 +39,37 @@ test "a saved state that can't be read back names the item that didn't fit" {
     let older: Vec<str> = ["title", "\"Hi\""]
     assert why_not(std.json.encode(older)) == "the page and the app are different versions"
 }
+
+@derive(std.Json, vein.Msg)
+enum EventMsg { Up }
+
+fn wrong_event() -> html.Html {
+    vein"""
+    <button @dblclick=${EventMsg.Up}>x</button>
+    """
+}
+
+fn quoted_event() -> html.Html {
+    vein"""
+    <button @click="${EventMsg.Up}">x</button>
+    """
+}
+
+// The `vein` command refuses these; an app built without it gets to the server, which has to say which event it was.
+test "a message after no event is named for the server" {
+    assert refused(wrong_event()) == .Some("Vein: the page has `@dblclick`, and Vein has no such event.")
+    let quoted = refused(quoted_event()) ?? ""
+    assert quoted.starts_with("Vein: `@click` in the page is written wrong.")
+    // Also from a template put into another.
+    let outer = vein"""
+    <ul>${wrong_event()}</ul>
+    """
+    assert refused(outer) is .Some(_)
+    let fine = vein"""
+    <p>mail a@b.com @dblclick= ${"x"}</p>
+    <button
+    @click=${EventMsg.Up}>x</button>
+    """
+    assert refused(fine) is .None
+    assert html.Html.as_str(fine).contains("data-v-click=")
+}

@@ -387,6 +387,23 @@ An app that writes none of these gets plain ones. [`examples/todoserver/server.b
 
 ## When the app has a mistake
 
+### What the command catches before the app runs
+
+`vein dev`, `vein build` and `vein test` read your templates first, and refuse these with the file, line and column, and what to write. In dev mode it shows at the bottom of the page, and the last working version stays.
+
+| Written | What is wrong |
+|---|---|
+| `@click="${Msg.Up}"` | An event takes its hole without quotes, and with nothing around the `=` |
+| `@clik=${Msg.Up}`, `@dblclick=${Msg.Up}` | Vein has no such event. It names the nearest one where there is one, and lists those it has: `@click`, `@input`, `@change`, `@submit`, `@blur`, `@reorder`, `@keydown`, `@keydown.enter`, `@keydown.escape`, `@dismiss` |
+| `@click=${m.count}` | An event takes a message, not a number, text, a bool or HTML |
+| `onclick=${Msg.Up}`, `<p>${Msg.Up}</p>` | A message goes only after an event |
+
+It reads the source and not the compiler's types. A value's type is known to it where it is written out: a literal, a comparison or a sum, `.len()` and the like, and a parameter of the function (`m.count`, `p.label`). A number in a variable of its own (`let n = m.count`) or from your own function gets past it: the page draws, and a press only says in the browser's console that there is no such message. An app built without the `vein` command is not read at all. There the server stops at the first page with a wrong or quoted event, and prints which before it does.
+
+A value of a wrong type in any other hole is the compiler's to refuse, and it names the line where the `vein"""` begins. The command adds the hole's own line where it can tell the type as above.
+
+### Traps
+
 Reading past the end of a list, a number below zero or a failed `assert` is a trap, and in Blood 0.0.25 a trap ends the whole program: it can't be caught for one request. So `serve` runs your program twice. One process has your app in it, listens on the port and answers your visitors. The other only watches it, and starts it again when it stops, within a quarter of a second.
 
 **What is cut off** is everything that was being answered at that moment, for every visitor and not only the one who met the mistake:
