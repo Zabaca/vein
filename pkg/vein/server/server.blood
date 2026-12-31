@@ -279,13 +279,14 @@ priv fn past_tag(bytes: [u8], i: u64) -> u64 {
     if at < n { at + 1 } else { n }
 }
 
-fn problem(status: u16, visit: vein.Visit) -> http.Response needs { Backend, std.sys.Fs } {
+fn problem(status: u16, visit: vein.Visit) -> http.Response needs { Backend, Lines, std.sys.Fs } {
     send(http.Response.html(status, problem_page(visit, status)), visit)
 }
 
-fn problem_page(visit: vein.Visit, status: u16) -> html.Html needs { Backend, std.sys.Fs } {
+fn problem_page(visit: vein.Visit, status: u16) -> html.Html needs { Backend, Lines, std.sys.Fs } {
     let d = Backend.problem(visit, status)
     wrong_event(d.body)
+    d.body = say_left_out(d.body)
     d.problem = status
     Backend.document(visit, d)
 }
@@ -478,11 +479,28 @@ fn act(req: http.Request, origin: str) -> http.Response needs { Backend, Lines }
 /// Stops at a page with a message after no event Vein has, saying which first: a trap alone names no event.
 fn wrong_event(body: html.Html) needs { std.sys.Fs } {
     let .Some(why) = vein.refused(body) else { return }
+    complain(why)
+    assert false
+}
+
+fn complain(why: str) needs { std.sys.Fs } {
     // Standard error, written as a file: the server holds that already, and printing would be one more thing to grant.
     let fd = std.os.from_raw(2)
     let _ = try std.sys.Fs.write_all(fd, "$why\n")
     let _ = std.os.into_raw(move fd)
-    assert false
+}
+
+/// The page as it goes out, after saying what a template in it left out, each thing once.
+fn say_left_out(body: html.Html) -> html.Html needs { Lines, std.sys.Fs } {
+    let .Some((page, said)) = vein.left_out(body) else { return body.clone() }
+    for line in said { if Lines.first(line) { complain(line) } }
+    page.clone()
+}
+
+/// Whether a browser sent this as it sends a form.
+fn is_form(req: http.Request) -> bool {
+    let kind = req.header("content-type") ?? ""
+    kind.starts_with("application/x-www-form-urlencoded") || kind.starts_with("multipart/form-data") || kind.starts_with("text/plain")
 }
 
 /// Any address that isn't vein's own: a route of the app, or a page.
@@ -497,11 +515,15 @@ fn page(req: http.Request, origin: str) -> http.Response needs { Backend, Lines,
     visit.changes = []
     if done is .Some(r) { return send(r, visit) }
     if visit.to is .Some(to) { return send(http.Response.status(302).with_header("location", to), visit) }
-    if !(req.method() is .Get || req.method() is .Head) { return http.unmatched_response(req) ?? http.Response.status(404) }
+    // A form that was sent while no script ran to take it over (`method="post"`, see `vein.Template`): the page again,
+    // and nothing changed.
+    let sent = req.method() is .Post && is_form(req)
+    if !(req.method() is .Get || req.method() is .Head || sent) { return http.unmatched_response(req) ?? http.Response.status(404) }
     let found = Backend.page(mut visit) catch { _ => return problem(500, visit) }
     if visit.to is .Some(to) { return send(http.Response.status(302).with_header("location", to), visit) }
     let .Some(d) = found else { return problem(404, visit) }
     wrong_event(d.body)
+    d.body = say_left_out(d.body)
     if !visit.changes.is_empty() { Lines.tell(visit.changes, "") }
     send(http.Response.html(200, Backend.document(visit, d)), visit)
 }

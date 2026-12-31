@@ -100,16 +100,31 @@ export async function mount(root, wasm, { call, ...rest } = {}) {
       shapes.set(at, { parts: f.slice(i, (i += parts)) })
     }
   }
+  // What a template left out of the page follows it in a comment (`template.blood`): said once, and taken out.
+  const said = new Set()
+  function say_left_out() {
+    const notes = document.createTreeWalker(tpl.content, NodeFilter.SHOW_COMMENT),
+      found = []
+    while (notes.nextNode()) if (notes.currentNode.data.startsWith('vein-left-out ')) found.push(notes.currentNode)
+    for (const note of found) {
+      const line = note.data.slice('vein-left-out '.length)
+      if (!said.has(line)) console.warn(line)
+      said.add(line)
+      note.remove()
+    }
+  }
   // Parses what the app drew. In a drawing, a formula or straight in a table, a row means something else to the parser
   // than by itself, so with a list there the rows are put back and parsed with the rest.
   const draft = html => {
     tpl.innerHTML = html
+    if (html.includes('<!--vein-left-out ')) say_left_out()
     if (!/<(svg|math|table)[\s>]/i.test(html)) return
     const notes = document.createTreeWalker(tpl.content, NodeFilter.SHOW_COMMENT)
     while (notes.nextNode()) {
       const up = notes.currentNode.parentElement
       if (notes.currentNode.data[4] !== '@' || !up || (up.namespaceURI === root.namespaceURI && up.nodeName !== 'TABLE')) continue
       tpl.innerHTML = html.replace(/<!--vein@(\d+)-->/g, (all, i) => (drawn[i] ? whole(drawn[i]) : all))
+      say_left_out()
       return
     }
   }

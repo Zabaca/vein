@@ -53,6 +53,25 @@ pub fn root() {}
 
 In a template, white space that holds a line break between elements is layout and isn't part of the page, on the server as in the browser. Inside a `<pre>` and a `<textarea>` it is kept. For a space between two elements on separate lines, put them on one line.
 
+### Values in attributes
+
+A value is written where it stands, escaped, as in `class="${kind}"` or `value="${m.name}"`. Where [Blood's `html` package](https://github.com/anomalyco/blood) takes none, because text there could run a script or load something, the value is left out, and the server's output and the browser's console say so once, with the attribute and the element.
+
+A `style`, and a `<style>`, takes a number: `style="width: ${m.done}%"`, `left: ${x}px`, `--done: ${n}`. A text that is only a number counts, such as `${"${m.done}"}`. Any other text is left out, whatever it says. A colour or a length that isn't a plain number goes in as [`html.Css.Value`](https://github.com/anomalyco/blood), which checks it:
+
+```blood
+let colour = html.Css.Value.hex(label.colour) catch { _ => html.Css.Value.rgb(128u8, 128u8, 128u8) }
+vein"""
+<span style="background: ${colour}">${label.name}</span>
+"""
+```
+
+Also left out, and said: a value in `srcset` or in an `on..` attribute such as `onclick`, a text in the code of a `<style>` or `<script>`, and HTML from a hole inside an `<svg>` or a `<select>`. An address that `html` refuses, such as a `javascript:` one, is written as `about:invalid`.
+
+### Forms without scripts
+
+A form with `@submit` and no `method` or `action` of its own gets `method="post"`, so that where no script takes it over, nothing typed into it gets into an address. The server answers such a post with the page and changes nothing. A route of the app that takes `POST` at that address gets it instead.
+
 ## What a visitor expects
 
 These work by themselves, in every app:

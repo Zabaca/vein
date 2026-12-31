@@ -33,6 +33,8 @@ pub enum Page {
     /// A chat that keeps to its bottom, by its path: in a box under `/chat`, scrolled by the window under `/wall`.
     /// `/open` has a thread beside it and `/other` is another chat.
     Chat(str)
+    /// Numbers and colours in styles, one text that has no place there, and a form with a password: see `styles.mjs`.
+    Styles
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -46,6 +48,7 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/dialogs" { return .Some(Page.Dialogs) }
     if path == "/expected" { return .Some(Page.Expected) }
     if path == "/thing" { return .Some(Page.Thing) }
+    if path == "/styles" { return .Some(Page.Styles) }
     if path == "/boom" { return .Some(Page.Boom) }
     if path.starts_with("/chat") || path.starts_with("/wall") { return .Some(Page.Chat(path.clone())) }
     .None
@@ -206,6 +209,54 @@ impl vein.Row for Code {
         <i>end</i></span>
         """
     }
+}
+
+/// A bar, as far along as its number says.
+@derive(Eq, Hash)
+struct Bar { id: u64, done: u64 }
+
+impl vein.Row for Bar {
+    fn draw(b: Bar) -> html.Html {
+        let left = 0i64 - b.id.to_i64()
+        vein"""
+        <li ${vein.key("${b.id}")}><i style="width: ${b.done}%; left: ${left}px; --done: ${"${b.done}"}">bar</i></li>
+        """
+    }
+}
+
+/// A component with a number in a style: the page's own.
+pub struct Meter {}
+
+@derive(std.Json, vein.Msg)
+pub enum MeterMsg { Idle }
+
+impl vein.Component<u64, MeterMsg, Msg> for Meter {
+    fn start(n: u64) -> Meter { Meter {} }
+    fn draw(c: Meter, n: u64) -> html.Html {
+        vein"""
+        <b style="margin-left: ${n}px">meter</b>
+        """
+    }
+    fn on(mut c: Meter, n: u64, move msg: MeterMsg, mut ev: vein.Event, mut page: vein.Tell<Msg>) {}
+}
+
+fn styles(m: Model, mut page: vein.Page) -> html.Html {
+    let n = m.counted
+    let below = -2.5f64
+    let colour = html.Css.Value.hex("#336699") catch { _ => html.Css.Value.px(0.0) }
+    let harm = "1;color:red"
+    let bars: Vec<Bar> = []
+    for id in 1..4u64 { bars.push(Bar { id, done: n * id }) }
+    vein"""
+    <section><h1>Styles</h1>
+    <p id="own" style="width: ${n}%; top: ${below}em; --done: ${"${n}"}; color: ${colour}">own</p>
+    <p id="harm" style="width: ${harm}">harm</p>
+    <ul id="bars">${page.each("bars", move bars)}</ul>
+    <p id="part">${vein.put("meter", Meter {}, n)}</p>
+    <button @click=${Msg.Count}>Count</button>
+    <form @submit=${Msg.Sent}><input type="password" name="pw" aria-label="Password"><button>Sign in</button></form>
+    <b id="sent">${"${m.sent}"}</b></section>
+    """
 }
 
 /// Two lists that scroll, a field that goes, a button that goes and times.
@@ -396,6 +447,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
             }
             Page.Expected => expected(m, mut page)
             Page.Chat(path) => chat(path, m.above)
+            Page.Styles => styles(m, mut page)
             Page.Thing => vein"""
                 <article><h1>Thing</h1></article>
                 """
@@ -479,6 +531,7 @@ fn answer(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 {
         vein.has(mut part, Dialog {})
         vein.has(mut part, Search {})
         vein.has(mut part, Leaver {})
+        vein.has(mut part, Meter {})
     }
 }
 

@@ -231,3 +231,43 @@ test "a page the script takes over has no line breaks between its elements, but 
     ]
     for (from, to) in cases { assert html.Html.into_str(laid_out(html.Html.raw_trusted(from.clone()))) == to }
 }
+
+/// One page, with a form, and a value its style has no place for. A save of any kind is a mistake here.
+layer Formed: Backend {
+    fn page(mut visit: vein.Visit) -> Option<Drawn> fails { vein.Failed } {
+        if visit.path != "/" { return .None }
+        let colour = "red"
+        let body = vein"""
+        <form ${vein.on("submit", "go")}><input type="password" name="pw"></form><p style="color: ${colour}">x</p>
+        """
+        .Some(Drawn { title: "Form", body: move body })
+    }
+    fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, Refused } { assert false }
+    fn call(mut visit: vein.Visit, call: vein.Call) -> vein.Answer fails { vein.Mismatch } { fail vein.Mismatch {} }
+}
+
+test "a form sent without scripts gets the page again" {
+    provide { std.sys.Fs.Empty, Uploads.None, Formed, http.SseHub.None, Sockets.Kept, std.sys.Net.Live } {
+        provide { Lines.Open } {
+            provide { Site("files", [], false, .None) } {
+                let form = http.TestReq.post("/").host("localhost").header("content-type", "application/x-www-form-urlencoded").body_text("pw=secret")
+                let r = http.call_exchange(form)
+                let page = std.text.from_utf8_slice(r.body) catch { _ => "" }
+                assert r.status == 200
+                assert page.contains("<form method=\"post\" data-v-submit=") && !page.contains("secret")
+                // What was left out is said by the server, and not sent along.
+                assert !page.contains("vein-left-out") && page.contains("<p style=\"color: \">x</p>")
+                // Any other post to a page is refused, as it was.
+                assert http.call_exchange(http.TestReq.post("/").host("localhost")).status == 404
+            }
+        }
+    }
+}
+
+test "a line is said the first time only" {
+    provide { http.SseHub.None, Sockets.Kept, std.sys.Net.Live } {
+        provide { Lines.Open } {
+            assert Lines.first("a") && !Lines.first("a") && Lines.first("b")
+        }
+    }
+}

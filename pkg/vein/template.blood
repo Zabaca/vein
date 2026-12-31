@@ -6,28 +6,62 @@ pub trait Hole {
     fn write(v: Self, mut b: Template) -> ()
 }
 
-// While a row is drawn (`log`), the hole is Vein's own to write; otherwise it is `html`'s.
+// While a row is drawn (`log`), the hole is Vein's own to write; otherwise it is `html`'s, and Vein sees to it that
+// nothing is left out unsaid ([[Template.put]]).
 impl Hole for str {
-    fn write(v: str, mut b: Template) { if b.log != 0 { b.value(v) } else { b.inner.val(v) } }
+    fn write(v: str, mut b: Template) {
+        if b.log != 0 { b.value(v, false) }
+        // An empty text loses nothing where `html` takes none.
+        else if v.is_empty() && b.at != .Before { b.inner.val(v) }
+        else { b.put(v) { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
+    }
 }
 impl Hole for u64 {
-    fn write(v: u64, mut b: Template) { if b.log != 0 { b.value("$v") } else { b.inner.val(v) } }
+    fn write(v: u64, mut b: Template) { if b.log != 0 { b.value("$v", false) } else { b.put("$v") { (mut to: html.Interpolator) -> () => to.val(v) } } }
+}
+impl Hole for u32 {
+    fn write(v: u32, mut b: Template) { if b.log != 0 { b.value("$v", false) } else { b.put("$v") { (mut to: html.Interpolator) -> () => to.val(v) } } }
+}
+impl Hole for i64 {
+    fn write(v: i64, mut b: Template) { if b.log != 0 { b.value("$v", false) } else { b.put("$v") { (mut to: html.Interpolator) -> () => to.val(v) } } }
+}
+impl Hole for i32 {
+    fn write(v: i32, mut b: Template) { if b.log != 0 { b.value("$v", false) } else { b.put("$v") { (mut to: html.Interpolator) -> () => to.val(v) } } }
+}
+impl Hole for f64 {
+    fn write(v: f64, mut b: Template) {
+        // As `html` writes it, which `"$v"` may not.
+        let said = html.Html.into_str(html"${v}")
+        if b.log != 0 { b.value(said, false) } else { b.put(said) { (mut to: html.Interpolator) -> () => to.val(v) } }
+    }
 }
 impl Hole for bool {
-    fn write(v: bool, mut b: Template) { if b.log != 0 { b.value("$v") } else { b.inner.val(v) } }
+    fn write(v: bool, mut b: Template) { if b.log != 0 { b.value("$v", false) } else { b.put("$v") { (mut to: html.Interpolator) -> () => to.val(v) } } }
+}
+/// A colour, a length and the like, as `html` checks them: what may go into a `style` besides a number.
+impl Hole for html.Css.Value {
+    fn write(v: html.Css.Value, mut b: Template) {
+        if b.log != 0 { b.value(v.as_str(), true) } else { b.put("") { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
+    }
 }
 impl Hole for html.Html {
-    fn write(v: html.Html, mut b: Template) { if b.log != 0 { b.nest(v) } else { b.inner.val(v) } }
+    fn write(v: html.Html, mut b: Template) {
+        if b.log != 0 { b.nest(v) }
+        else if html.Html.as_str(v).is_empty() { b.inner.val(v) }
+        else { b.put("") { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
+    }
 }
 impl Hole for html.Attr {
-    fn write(v: html.Attr, mut b: Template) { if b.log != 0 { b.attr(.Some(v.clone())) } else { b.inner.val(v) } }
+    fn write(v: html.Attr, mut b: Template) { b.sending(.Some(v.clone())); if b.log != 0 { b.attr(.Some(v.clone())) } else { b.inner.val(v) } }
 }
 impl Hole for Option<html.Attr> {
-    fn write(v: Option<html.Attr>, mut b: Template) { if b.log != 0 { b.attr(v) } else { b.inner.val(v) } }
+    fn write(v: Option<html.Attr>, mut b: Template) { b.sending(v.clone()); if b.log != 0 { b.attr(v) } else { b.inner.val(v) } }
 }
 impl Hole for Vec<html.Html> {
     fn write(v: Vec<html.Html>, mut b: Template) {
-        if b.log != 0 { b.place(.Text); for h in v { b.nest(h) } } else { b.inner.val(v) }
+        if b.log != 0 { b.place(.Text); for h in v { b.nest(h) } }
+        else if v.is_empty() { b.inner.val(v) }
+        else { b.put("") { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
     }
 }
 
@@ -37,8 +71,12 @@ pub struct Template {
     priv handler: bool = false
     /// The `@..=` the last chunk ended in when it is no event Vein takes, for the server to name if a message follows.
     priv wrong: str = ""
-    /// What goes after the template, for the server: see [[write_msg]].
+    /// What goes after the template, for the server: see [[write_msg]] and [[Template.put]].
     priv note: str = ""
+    /// The template has an `@submit`: see [[posting]].
+    priv sends: bool = false
+    /// The outermost drawing, formula or the like that is open.
+    priv inside: str = ""
     /// Not 0 while [[Page.each]] draws a row in the browser. The template then writes `out` itself, the same HTML as
     /// `html` would, and keeps it in two parts too, so that the page can be handed the values alone: its fixed text,
     /// with a NUL where each value goes, and the values, a NUL after each. It escapes plain text and plain attributes,
@@ -67,7 +105,7 @@ pub struct Template {
 }
 
 @derive(Copy, Eq)
-enum At { Text, Less, Name, Tag, Attr, After, Before, Quoted, Bare, End }
+enum At { Text, Less, Name, Tag, Attr, After, Before, Quoted, Bare, End, Comment, Raw }
 
 /// A finished template, until the one it is put into, or `each`, asks for its parts.
 struct Piece {
@@ -143,7 +181,8 @@ fn drawing_row() -> u64 {
     if on { log } else { 0 }
 }
 
-fn Template.value(mut b: Template, v: str) {
+/// A value of a row. `css`: it is an `html.Css.Value`.
+fn Template.value(mut b: Template, v: str, css: bool) {
     let bytes: [u8] = v
     let special = false
     for c in bytes {
@@ -151,6 +190,8 @@ fn Template.value(mut b: Template, v: str) {
         if c == 0 || c == 13 { b.bad = true; return }
         if c == '&' || c == '<' || c == '>' || c == '"' || c == 39 { special = true }
     }
+    // A style takes a number and a CSS value, and other attributes that aren't plain take no CSS value.
+    if b.at == .Quoted && !b.plain && (if b.styles() { !css && !v.is_empty() && !is_number(v) } else { css }) { b.bad = true; return }
     // Inside a drawing or a formula `html` has rules of its own for attributes.
     if !(b.at == .Text || (b.at == .Quoted && (b.plain || b.foreign == 0))) { b.bad = true; return }
     if special { b.out.push(html.escape_text(v)) } else { b.out.push(v) }
@@ -179,7 +220,8 @@ fn Template.fixed(mut b: Template, s: str) {
 fn Template.read(mut b: Template, from: u64, kept: u64) {
     let n = b.out.len()
     let i = from
-    while i < n && !b.bad {
+    // A row that is `html`'s to draw needs no following. A template that `html` writes is followed to its end.
+    while i < n && (b.log == 0 || !b.bad) {
         let c = b.out.byte(i)
         let blank = c == ' ' || c == 10 || c == 9 || c == 13 || c == 12
         match b.at {
@@ -200,6 +242,10 @@ fn Template.read(mut b: Template, from: u64, kept: u64) {
                     i += 1
                 } else if c == '!' || c == '?' {
                     b.bad = true
+                    // Only a comment that starts `<!--` goes on past a `>` of its own.
+                    b.quote = if b.out[i..n].starts_with("!--") { '-' } else { 0 }
+                    b.at = .Comment
+                    i += 1
                 } else {
                     b.at = .Text
                 }
@@ -218,8 +264,8 @@ fn Template.read(mut b: Template, from: u64, kept: u64) {
                 if blank || c == '/' {
                     i += 1
                 } else if c == '>' {
-                    b.opened(b.out.byte(i - 1) == '/')
                     b.at = .Text
+                    b.opened(b.out.byte(i - 1) == '/', i + 1)
                     i += 1
                 } else {
                     b.name_from = i
@@ -262,7 +308,7 @@ fn Template.read(mut b: Template, from: u64, kept: u64) {
                 let bytes: [u8] = b.out
                 i = std.bytes.find_byte(bytes, i, n, b.quote)
                 if i < n {
-                    if !b.plain && b.vals.len() > b.from_vals { b.ask(i, b.shape.len() - (n - i)) }
+                    if b.log != 0 && !b.plain && b.vals.len() > b.from_vals { b.ask(i, b.shape.len() - (n - i)) }
                     b.at = .Tag
                     i += 1
                 }
@@ -274,22 +320,52 @@ fn Template.read(mut b: Template, from: u64, kept: u64) {
                 let bytes: [u8] = b.out
                 i = std.bytes.find_byte(bytes, i, n, '>')
                 if i < n {
-                    if foreign(b.out[b.tag_from..i]) && b.foreign > 0 { b.foreign -= 1 }
+                    if foreign(std.text.ascii_lower_str(b.out[b.tag_from..i].clone())) && b.foreign > 0 { b.foreign -= 1 }
                     b.at = .Text
                     i += 1
+                }
+            }
+            .Comment => {
+                let bytes: [u8] = b.out
+                i = std.bytes.find_byte(bytes, i, n, '>')
+                if i < n {
+                    if b.quote != '-' || (b.out.byte(i - 1) == '-' && b.out.byte(i - 2) == '-') { b.at = .Text }
+                    i += 1
+                }
+            }
+            .Raw => {
+                let bytes: [u8] = b.out
+                i = std.bytes.find_byte(bytes, i, n, '<')
+                if i < n {
+                    let name = i + 2
+                    let end = name + (b.tag_to - b.tag_from)
+                    if end <= n && b.out.byte(i + 1) == '/' && says(bytes, name, b.out[b.tag_from..b.tag_to]) {
+                        b.tag_from = name
+                        b.tag_to = name
+                        b.at = .End
+                        i = name
+                    } else {
+                        i += 1
+                    }
                 }
             }
         }
     }
 }
 
-fn Template.opened(mut b: Template, closed: bool) {
-    let tag: str = b.out[b.tag_from..b.tag_to]
+/// A start tag is over, and what follows it starts at `after`.
+fn Template.opened(mut b: Template, closed: bool, after: u64) {
+    let tag = std.text.ascii_lower_str(b.out[b.tag_from..b.tag_to].clone())
     if foreign(tag) {
-        if !closed { b.foreign += 1 }
+        if !closed {
+            if b.foreign == 0 { b.inside = tag.clone() }
+            b.foreign += 1
+        }
     } else if among(tag, ["script", "style", "textarea", "title", "iframe", "noscript", "noembed", "noframes", "xmp", "plaintext"]) {
         // Their insides are read as something else.
         b.bad = true
+        b.at = .Raw
+        b.from_out = after
     }
 }
 
@@ -327,7 +403,8 @@ fn Template.ask(mut b: Template, to: u64, until: u64) {
         if hole == until { break }
         let end = std.bytes.find_byte(vals, next, vals.len(), 0)
         let value: str = b.vals[next..end].clone()
-        one.val(value)
+        // Only numbers and CSS values got this far in a style.
+        if b.styles() { one.val(html.Css.raw_trusted(value)) } else { one.val(value) }
         at = hole + 1
         next = end + 1
     }
@@ -365,6 +442,13 @@ fn Template.nest(mut b: Template, h: html.Html) {
     }
 }
 
+/// Notes an `@submit` that comes as `vein.on("submit", ..)` in a hole.
+fn Template.sending(mut b: Template, a: Option<html.Attr>) {
+    if b.sends { return }
+    let .Some(it) = a else { return }
+    if html.Html.into_str(html"<i ${it}>").contains("data-v-submit") { b.sends = true }
+}
+
 /// An attribute in a hole, or none: its name is fixed text, and what it says is a value.
 fn Template.attr(mut b: Template, a: Option<html.Attr>) {
     if !(b.at == .Tag || b.at == .After) || b.foreign != 0 { b.bad = true }
@@ -392,7 +476,7 @@ fn Template.attr(mut b: Template, a: Option<html.Attr>) {
     b.shape.push(head)
     let said: str = s[quote + 1..s.len() - 1].clone()
     b.at = .Quoted
-    b.value(unescaped(said))
+    b.value(unescaped(said), false)
     b.at = .Tag
     b.out.push("\"")
     b.shape.push("\"")
@@ -419,6 +503,191 @@ priv fn unescaped(s: str) -> str {
     out.into_str_lossy()
 }
 
+/// The hole is in a `style` attribute or a `<style>`.
+fn Template.styles(b: Template) -> bool {
+    if b.at == .Raw { return std.text.eq_ignore_ascii_case(b.out[b.tag_from..b.tag_to], "style") }
+    (b.at == .Before || b.at == .Bare || b.at == .Quoted) && std.text.eq_ignore_ascii_case(b.out[b.name_from..b.name_to], "style")
+}
+
+/// `-?[0-9]*(.[0-9]+)?` with a digit in it: nothing that can say anything but a number in CSS.
+priv fn is_number(s: str) -> bool {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let i: u64 = if n > 0 && bytes[0] == '-' { 1 } else { 0 }
+    let point = false
+    let digit = false
+    while i < n {
+        let c = bytes[i]
+        if c >= '0' && c <= '9' {
+            digit = true
+        } else if c == '.' && !point {
+            point = true
+            digit = false
+        } else {
+            return false
+        }
+        i += 1
+    }
+    digit
+}
+
+/// A hole of a template that `html` writes: `write` hands it the value, and `number` is what a number says. `html`
+/// writes nothing where it takes no value, so it is asked first, on a copy of where the hole is. A number it takes as
+/// CSS alone goes into a style that way; anything else it refuses is noted for the server and the bridge to say.
+fn Template.put(mut b: Template, number: str, write: (mut html.Interpolator) -> ()) {
+    // Text, and a plain attribute, outside any drawing: `html` takes all of them there.
+    if b.foreign == 0 && (b.at == .Text || (b.at == .Quoted && b.plain)) { write(mut b.inner); return }
+    let (open, close) = b.around()
+    let taken = takes(open, close, write)
+    let css = !taken && b.styles() && is_number(number) && (takes(open, close) { (mut to: html.Interpolator) -> () => to.val(html.Css.raw_trusted(number.clone())) })
+    if css { b.inner.val(html.Css.raw_trusted(number.clone())) } else { write(mut b.inner) }
+    if !taken && !css { b.leave_out() }
+    // What comes next is not the start of an unquoted value.
+    if b.at == .Before { b.at = .Bare }
+}
+
+/// The least HTML that puts a hole where this one is.
+fn Template.around(b: Template) -> (str, str) {
+    let tag: str = b.out[b.tag_from..b.tag_to].clone()
+    let (before, after) = if b.foreign == 0 { ("", "") } else { ("<${b.inside}>", "</${b.inside}>") }
+    match b.at {
+        .Text => (before, after),
+        .Before | .Bare => ("$before<$tag ${b.out[b.name_from..b.name_to]}=", ">$after"),
+        .Quoted => {
+            let q: str = if b.quote == '"' { "\"" } else { "'" }
+            ("$before<$tag ${b.out[b.name_from..b.name_to]}=$q${b.out[b.from_out..b.out.len()]}", "$q>$after")
+        }
+        .Raw => ("$before<$tag>${b.out[b.from_out..b.out.len()]}", "</$tag>$after"),
+        .Comment => ("<!--", "-->"),
+        .Less | .Name => ("$before<", ">$after"),
+        .End => ("</", ">"),
+        .Tag | .Attr | .After => ("$before<$tag ", ">$after"),
+    }
+}
+
+/// Whether `html` writes a value between `open` and `close`. An address it refuses it does write, as `about:invalid`.
+priv fn takes(open: str, close: str, write: (mut html.Interpolator) -> ()) -> bool {
+    let one = html.begin(1, 64)
+    one.lit(open)
+    write(mut one)
+    one.lit(close)
+    match try one.finish_strict() {
+        .Ok(_) => true,
+        .Err(e) => !(e is .DisallowedHole || e is .InvalidTag { tag: "html" }),
+    }
+}
+
+// What a template left out follows it, in a comment the server takes out again before the page goes, and the bridge
+// before the page is patched.
+priv const LEFT: str = "<!--vein-left-out "
+
+/// Notes where the hole is that `html` leaves empty.
+fn Template.leave_out(mut b: Template) {
+    let tag = std.text.ascii_lower_str(b.out[b.tag_from..b.tag_to].clone())
+    let what = match b.at {
+        .Text => "what a hole holds inside <${b.inside}>",
+        .Before | .Bare | .Quoted => "a value in the `${b.out[b.name_from..b.name_to]}` attribute of a <$tag>",
+        .Raw => "a value in the text of a <$tag>",
+        .Comment => "a value in a comment",
+        .Less | .Name | .Tag | .Attr | .After | .End => "a value in a tag's or an attribute's name",
+    }
+    let takes: str = if b.styles() {
+        "A style takes a number, and a colour or a length as an html.Css.Value"
+    } else {
+        "html takes none there"
+    }
+    let line = "${LEFT}Vein: left out $what. $takes.-->"
+    if !b.note.contains(line) { b.note.push(line) }
+}
+
+/// The page without the notes of what was left out of it, and what they say, each once.
+pub fn left_out(body: html.Html) -> Option<(html.Html, Vec<str>)> {
+    let text = html.Html.as_str(body)
+    if !text.contains(LEFT) { return .None }
+    let out = ""
+    let said: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let rest: str = text[at..text.len()].clone()
+        let start = rest.find(LEFT) catch { _ => break }
+        let note: str = rest[start + LEFT.len()..rest.len()].clone()
+        let end = note.find("-->") catch { _ => break }
+        out.push(rest[0..start].clone())
+        let line: str = note[0..end].clone()
+        if !said.contains(line) { said.push(move line) }
+        at += start + LEFT.len() + end + 3
+    }
+    out.push(text[at..text.len()].clone())
+    .Some((html.Html.raw_trusted(move out), move said))
+}
+
+/// A form with `@submit` and no `method` or `action` of its own is sent by POST where no script takes it over, so
+/// that nothing typed into it gets into an address. The server answers that with the page.
+priv fn posting(text: str) -> str {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let out = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        i = std.bytes.find_byte(bytes, i, n, '<')
+        if i + 5 >= n { break }
+        if !says(bytes, i + 1, "form") || !(spacing(bytes[i + 5]) || bytes[i + 5] == '>') {
+            i += 1
+            continue
+        }
+        // The names of the tag's attributes, up to its end. A quoted value may hold anything.
+        let at = i + 5
+        let submits = false
+        let own = false
+        while at < n && bytes[at] != '>' {
+            if spacing(bytes[at]) || bytes[at] == '/' { at += 1; continue }
+            if bytes[at] == '"' || bytes[at] == 39 {
+                at = std.bytes.find_byte(bytes, at + 1, n, bytes[at]) + 1
+                continue
+            }
+            let from = at
+            while at < n && !spacing(bytes[at]) && bytes[at] != '=' && bytes[at] != '>' && bytes[at] != '/' { at += 1 }
+            let name = std.text.ascii_lower_str(text[from..at].clone())
+            if name == "data-v-submit" { submits = true }
+            if name == "method" || name == "action" { own = true }
+            if at < n && bytes[at] == '=' {
+                at += 1
+                while at < n && spacing(bytes[at]) { at += 1 }
+                if at < n && (bytes[at] == '"' || bytes[at] == 39) {
+                    at = std.bytes.find_byte(bytes, at + 1, n, bytes[at]) + 1
+                } else {
+                    while at < n && !spacing(bytes[at]) && bytes[at] != '>' { at += 1 }
+                }
+            }
+        }
+        if submits && !own {
+            out.push(text[done..i + 5].clone())
+            out.push(" method=\"post\"")
+            done = i + 5
+        }
+        i = at
+    }
+    if done == 0 { return text.clone() }
+    out.push(text[done..n].clone())
+    out
+}
+
+/// Whether `word` stands at `from`, in any case. By bytes: a slice of text that ends inside a character is a trap.
+priv fn says(bytes: [u8], from: u64, word: str) -> bool {
+    let wanted: [u8] = word
+    if from + wanted.len() > bytes.len() { return false }
+    for i in 0..wanted.len() {
+        let (a, b) = (bytes[from + i], wanted[i])
+        let low = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+        let other = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if low != other { return false }
+    }
+    true
+}
+
+priv fn spacing(c: u8) -> bool { c == ' ' || c == 10 || c == 9 || c == 13 || c == 12 }
+
 @interpolator
 pub fn begin(holes: u64, static_bytes: u64) -> Template {
     let log = drawing_row()
@@ -438,7 +707,12 @@ priv const EVENTS: [str; 10] = [
 ]
 
 fn Template.emit(mut b: Template, chunk: str) {
-    if b.log != 0 { b.fixed(chunk) } else { b.inner.lit(chunk) }
+    if b.log != 0 { b.fixed(chunk); return }
+    b.inner.lit(chunk)
+    // Kept to know what each hole is in.
+    let from = b.out.len()
+    b.out.push(chunk)
+    b.read(from, from)
 }
 
 pub fn Template.lit(mut b: Template, chunk: str) {
@@ -458,6 +732,7 @@ pub fn Template.lit(mut b: Template, chunk: str) {
             b.emit(head)
             b.emit(" data-v-${EVENTS[i]}=\"")
             b.handler = true
+            if EVENTS[i] == "submit" { b.sends = true }
             return
         }
     }
@@ -486,12 +761,17 @@ pub fn Template.val<T: Hole>(mut b: Template, v: T) { Hole.write(v, mut b) }
 pub fn Template.finish(move b: Template) -> html.Html {
     let t = move b
     if t.handler { t.emit("\"") }
-    let Template { inner, log, bad, out, shape, vals, at, foreign, note, .. } = t
+    let Template { inner, log, bad, out, shape, vals, at, foreign, note, sends, .. } = t
     if log == 0 {
         let done = html.Interpolator.finish(move inner)
+        if sends { done = html.Html.raw_trusted(posting(html.Html.into_str(done.clone()))) }
         if note.is_empty() { return done }
         // After the template, not in the tag: `html` gives nothing back for a comment there.
         return html.Html.raw_trusted("${html.Html.as_str(done)}$note")
+    }
+    if sends {
+        out = posting(out)
+        shape = posting(shape)
     }
     let unsure = bad || at != .Text || foreign != 0
     if opened(log) is .Some(r) {
@@ -508,11 +788,11 @@ pub fn Template.finish(move b: Template) -> html.Html {
 pub fn write_msg<M: std.Json>(msg: M, mut b: Template) {
     if !b.handler {
         assert std.os.target_os() != 3u8
-        b.note = "$NOTE${b.wrong}-->"
+        b.note.push("$NOTE${b.wrong}-->")
         return
     }
     let json = std.json.encode(msg)
-    if b.log != 0 { b.value(json) } else { b.inner.text(json) }
+    if b.log != 0 { b.value(json, false) } else { b.inner.text(json) }
 }
 
 // No value in a page can write this: `<` is always escaped there.

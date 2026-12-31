@@ -21,10 +21,21 @@ service Lines {
     fn shows(by: str, at: str, names: Vec<str>)
     /// Tells the pages that show any of `names` to look again, except `by`, which knows, and the sockets that watch them.
     fn tell(names: Vec<str>, by: str)
+    /// Whether `line` is one that wasn't there before, so that what the server says of a page is said once.
+    fn first(line: str) -> bool
 }
 
 layer Lines.Open: Lines needs { http.SseHub, Sockets } {
     let state: std.sync.Mutex<Vec<Line>> = std.sync.Mutex.new(Vec.new<Line>())
+    let said: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+
+    fn first(line: str) -> bool {
+        std.sync.Mutex.with<Vec<str>, bool>(said, |mut lines: Vec<str>| -> bool {
+            if lines.contains(line) { return false }
+            lines.push(line.clone())
+            true
+        })
+    }
 
     fn open(conn: http.ConnId, by: str, at: str, names: Vec<str>) {
         std.sync.Mutex.with<Vec<Line>, ()>(state, |mut lines: Vec<Line>| { lines.push(Line { conn, by: by.clone(), at: at.clone(), names: names.clone() }) })

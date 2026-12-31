@@ -1,0 +1,110 @@
+namespace vein
+
+@derive(std.Json, vein.Msg)
+priv enum Sent { Add }
+
+/// What a template wrote, without the notes, and what they say.
+priv fn drawn(h: html.Html) -> (str, Vec<str>) {
+    if left_out(h) is .Some((page, said)) { return (html.Html.into_str(page), said.clone()) }
+    (html.Html.into_str(h.clone()), [])
+}
+
+test "a number goes into a style as it is" {
+    let text = "40"
+    let px = -4i64
+    let half = 2.5f64
+    let n = 7u64
+    let (page, said) = drawn(vein"""
+<p style="width: ${text}%; left: ${px}px; top: ${half}em; --done: ${n}">x</p>
+""")
+    assert page == "<p style=\"width: 40%; left: -4px; top: 2.5em; --done: 7\">x</p>"
+    assert said.is_empty()
+    let (sheet, more) = drawn(vein"""
+<style>.a { width: ${text}px; content: "${"a b"}" }</style>
+""")
+    assert sheet == "<style>.a { width: 40px; content: \"a b\" }</style>" && more.is_empty()
+}
+
+test "a colour and a length go into a style as html's CSS values" {
+    let colour = html.Css.Value.hex("#a0b1c2") catch { _ => html.Css.Value.px(0.0) }
+    let width = html.Css.Value.percent(12.5)
+    let (page, said) = drawn(vein"""
+<p style="color: ${colour}; width: ${width}">x</p>
+""")
+    assert page == "<p style=\"color: #a0b1c2; width: 12.5%\">x</p>" && said.is_empty()
+}
+
+test "a text that could do harm never gets into a style" {
+    for harm in ["red; color: blue", "url(//x.test/a)", "url(", "\"", "'", "1;2", "1 2", "1.", "-", "--1", "1e9", "expression(alert(1))", "\\", "/*"] {
+        let (page, said) = drawn(vein"""
+<p style="width: ${harm}">x</p>
+""")
+        assert page == "<p style=\"width: \">x</p>"
+        assert said.len() == 1 && said[0].contains("the `style` attribute of a <p>")
+    }
+    // Nor a number where CSS would read it as part of an address.
+    let n = "4"
+    let (inside, said) = drawn(vein"""
+<p style="background: url(${n})">x</p>
+""")
+    assert inside == "<p style=\"background: url()\">x</p>" && said.len() == 1
+    let (sheet, more) = drawn(vein"""
+<style>a { color: ${"red}b{"} }</style>
+""")
+    assert sheet == "<style>a { color:  }</style>" && more.len() == 1 && more[0].contains("the text of a <style>")
+}
+
+test "what is left out is named once, with the attribute and the element" {
+    let script = "alert(1)"
+    let (click, a) = drawn(vein"""
+<button onclick="${script}">x</button>
+""")
+    assert click == "<button onclick=\"\">x</button>"
+    assert a.len() == 1 && a[0].starts_with("Vein: left out a value in the `onclick` attribute of a <button>.")
+    let set = "a.png 2x"
+    let (_, b) = drawn(vein"""
+<img srcset="${set}"><img srcset="${set}">
+""")
+    assert b.len() == 1 && b[0].contains("`srcset` attribute of a <img>")
+    let rows: Vec<html.Html> = [vein"""
+<option>a</option>
+"""]
+    let (select, c) = drawn(vein"""
+<select>${rows}</select>
+""")
+    assert select == "<select></select>" && c.len() == 1 && c[0].contains("inside <select>")
+    // Nothing is said of what is written, nor of an empty text.
+    let (_, none) = drawn(vein"""
+<p class="${script}" style="${""}">${script}</p><textarea>${script}</textarea><a href="/t/${set}">x</a>
+""")
+    assert none.is_empty()
+}
+
+test "a form with @submit and no way of its own is sent by POST without scripts" {
+    let (page, _) = drawn(vein"""
+<form @submit=${Sent.Add}><input type="password" name="pw"></form>
+""")
+    assert page.starts_with("<form method=\"post\" data-v-submit=")
+    let (from_hole, _) = drawn(vein"""
+<form class="a>b" ${vein.on("submit", Sent.Add)}></form>
+""")
+    assert from_hole.starts_with("<form method=\"post\" class=")
+    // One with a method or an action of its own, or no `@submit`, is as written.
+    let to = "/find"
+    for own in [
+        vein"""
+<form action="${to}" @submit=${Sent.Add}></form>
+""",
+        vein"""
+<form @submit=${Sent.Add} method="get"></form>
+""",
+        vein"""
+<form ${html.attr("action", "/x")} @submit=${Sent.Add}></form>
+""",
+        vein"""
+<form></form><div @submit=${Sent.Add}></div>
+""",
+    ] {
+        assert !html.Html.as_str(own).contains("\"post\"")
+    }
+}
