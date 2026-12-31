@@ -8,12 +8,18 @@ A web framework for Blood. `README.md` says how it works.
 
 ## Before you hand in
 
-`bun tools/check.mjs` needs no Blood, and is not enough. Also run what your change touches:
+`bun tools/check.mjs` needs no Blood, and is not enough. GitHub runs every check after a change goes in (`.github/workflows/check.yml`), so on a ticket run only those your change can break.
 
-- Blood tests: `blood pkg fetch`, then `blood test` with the packages you changed, and the ones that use them. All of them are `pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter test/probe/page`, about 4 minutes on 2 CPUs.
-- Browser checks: `bun install`, then `bun run test`. It builds everything first (one app's two halves from nothing take about 6 minutes on 2 CPUs, and this builds more than that), so run it in the background. After one run, a single check runs by itself, such as `bun test/server.mjs`, on what that run built. `SKIP=dev.mjs` leaves one out. `CHROMIUM` names a browser to use instead of Playwright's download.
-
-`.github/workflows/check.yml` runs all of it after a push to main.
+- In a new sandbox, on 2 CPUs: `bun test/build.mjs` with nothing changed 0.2 s; the counter's browser check alone 4 s; the build after one word changed in the counter 22 s (only the counter is built again); after one comment added in `pkg/vein` 170 s (all five apps).
+- A new sandbox starts with main's builds, kept app by app: only what an edit reaches is built again, and a comment is an edit. `workspace.blood`, `package.lock`, `tools/blood.mjs` and `test/build.mjs` reach all.
+- One browser check, after `bun install`, building what is out of date: `SKIP=$(ls test | grep -vx server.mjs | paste -sd,) bun test/run.mjs`. A `*.test.mjs` needs no build: `bun test ./test/events.test.mjs`. `CHROMIUM` names a browser to use instead of Playwright's download.
+- Blood tests: `blood pkg fetch`, then `blood test` with the packages you changed and those that use them, out of `pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter test/probe/page` (all: about 4 minutes).
+- Browser checks by what changed, each `test/<name>.mjs`:
+  - `examples/counter`: `counter`. `examples/todoserver`: `server`, `pages`, `live`, `files`, `access`, `dev`. `examples/todo`, `examples/web`: those and `app`.
+  - `test/probe`: `probe`, `rows`, `expected`, `components`, `dialogs`, `styles`, `stops`, `sockets`, `mistakes`, `devsockets`.
+  - `pkg/vein/server`: `server`, `pages`, `live`, `files`, `access`, `sockets`, `mistakes`, `probe` (no visitor gets what is another's), and those for the feature, of `expected`, `dialogs`, `styles`.
+  - `pkg/vein`, `web/bridge.js`: those for the feature, of all that `examples/` and `test/probe` have.
+  - `tools/`: templates `events.test`; `vein/test` `waiting.test`; `vein dev` `dev`, `devsockets`; `vein new` `new`. `test/lib.mjs`: `leftovers.test`.
 
 ## The page
 
