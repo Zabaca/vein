@@ -6,7 +6,7 @@ import { command } from '../tools/blood.mjs'
 import { answers, out, port, serve } from './lib.mjs'
 
 const cwd = out + '/probe',
-  PORT = await port(27873),
+  PORT = await port(27874),
   u = `http://127.0.0.1:${PORT}/`
 let bad = 0
 const ok = (n, c, x = '') => {
