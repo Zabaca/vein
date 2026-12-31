@@ -37,6 +37,10 @@ pub enum Page {
     Styles
     /// Planted mistakes that only the browser meets, for `mistakes.mjs`.
     Faulty
+    /// White space with a line break, from holes: see `expected.mjs`.
+    Lines
+    /// A list with an "Older" button above its rows, by its path: `/older/{where the button is}/{box or wall}`.
+    Older(str)
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -53,6 +57,8 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/styles" { return .Some(Page.Styles) }
     if path == "/faulty" { return .Some(Page.Faulty) }
     if path == "/boom" { return .Some(Page.Boom) }
+    if path == "/lines" { return .Some(Page.Lines) }
+    if path.starts_with("/older/") { return .Some(Page.Older(path.clone())) }
     if path.starts_with("/chat") || path.starts_with("/wall") { return .Some(Page.Chat(path.clone())) }
     .None
 }
@@ -376,6 +382,105 @@ fn expected(m: Model, mut page: vein.Page) -> html.Html {
     """
 }
 
+/// Two links with what a hole holds between them, alone in a `span`, and around a longer text.
+fn spread(gap: str) -> html.Html {
+    vein"""
+    <a href="/">one</a>${gap}<a href="/">two</a><span>${gap}</span><p>${"${gap}longer words${gap}"}</p>
+    """
+}
+
+@derive(Eq, Hash)
+struct Gap { id: u64, gap: str }
+
+impl vein.Row for Gap {
+    fn draw(g: Gap) -> html.Html {
+        vein"""
+        <div ${vein.key("${g.id}")}>${spread(g.gap.clone())}</div>
+        """
+    }
+}
+
+/// The same, in a component.
+pub struct Spread {}
+
+@derive(std.Json, vein.Msg)
+pub enum SpreadMsg { Rest }
+
+impl vein.Component<str, SpreadMsg, Msg> for Spread {
+    fn start(gap: str) -> Spread { Spread {} }
+    fn draw(c: Spread, gap: str) -> html.Html { spread(gap.clone()) }
+    fn on(mut c: Spread, gap: str, move msg: SpreadMsg, mut ev: vein.Event, mut page: vein.Tell<Msg>) {}
+}
+
+/// What the holes hold turns with each count, from a line break to a word and on to other white space.
+fn lines(m: Model, mut page: vein.Page) -> html.Html {
+    let gap: str = if m.counted == 0 { "\n" } else if m.counted == 1 { "x" } else { " \n\t\n " }
+    let rows: Vec<Gap> = [Gap { id: 1, gap: gap.clone() }]
+    // A row and an element that are only there after a change.
+    if m.counted > 1 { rows.push(Gap { id: 2, gap: "\n" }) }
+    let came = if m.counted > 1 {
+        vein"""
+        <i id="came">${"\r\n"}</i>
+        """
+    } else { html.Html.empty() }
+    vein"""
+    <div><h1>Lines</h1><button @click=${Msg.Count}>Count</button>
+    <div id="alone">
+      ${gap}
+    </div>
+    <div id="own">${spread(gap.clone())}</div>
+    <div id="rows">${page.each("gaps", move rows)}</div>
+    <div id="part">${vein.put("spread", Spread {}, gap.clone())}</div>
+    <div id="space">
+      ${" "}
+    </div>
+    <div id="layout">
+      ${""}
+    </div>
+    $came</div>
+    """
+}
+
+/// A list of rows under a button for older ones, which is in a keyed element of its own (`keyed`, or `tall`, which fills
+/// the list), in a plain one (`plain`) or in the first row (`first`). The box scrolls itself, or else the window does.
+fn older(path: str, above: u64) -> html.Html {
+    let button = vein"""
+        <button @click=${Msg.Above}>Older</button>
+        """
+    let first = path.contains("/first/")
+    let rows: Vec<html.Html> = []
+    for i in (100 - above)..130 {
+        let own = if first && i == 100 - above { button.clone() } else { html.Html.empty() }
+        rows.push(vein"""
+            <li ${vein.key("a$i")} style="height:40px">$own a ${"${i}"}</li>
+            """)
+    }
+    let over = if first {
+        html.Html.empty()
+    } else if path.contains("/plain/") {
+        vein"""
+        <li style="height:40px">$button</li>
+        """
+    } else if path.contains("/tall/") {
+        vein"""
+        <li ${vein.key("older")} style="height:900px">$button</li>
+        """
+    } else {
+        vein"""
+        <li ${vein.key("older")} style="height:40px">$button</li>
+        """
+    }
+    if path.ends_with("/wall") {
+        vein"""
+        <div><h1>Older</h1><ul id="list" data-v-scroll>$over$rows</ul></div>
+        """
+    } else {
+        vein"""
+        <div><h1>Older</h1><ul id="list" data-v-scroll style="height:200px;overflow:auto">$over$rows</ul></div>
+        """
+    }
+}
+
 /// Its links stay in sight however far the window is scrolled.
 fn chat(path: str, above: u64) -> html.Html {
     let wall = path.starts_with("/wall")
@@ -491,6 +596,8 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Page.Chat(path) => chat(path, m.above)
             Page.Styles => styles(m, mut page)
             Page.Faulty => faulty(m)
+            Page.Lines => lines(m, mut page)
+            Page.Older(path) => older(path, m.above)
             Page.Thing => vein"""
                 <article><h1>Thing</h1></article>
                 """
@@ -581,6 +688,7 @@ fn answer(op: u32, app: u64, a: [u8], b: [u8], mut out: [u8]) -> u64 {
         vein.has(mut part, Search {})
         vein.has(mut part, Leaver {})
         vein.has(mut part, Meter {})
+        vein.has(mut part, Spread {})
         vein.has(mut part, Faulty { taps: 0 })
     }
 }

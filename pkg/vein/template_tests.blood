@@ -108,3 +108,22 @@ test "a form with @submit and no way of its own is sent by POST without scripts"
         assert !html.Html.as_str(own).contains("\"post\"")
     }
 }
+
+test "white space in a hole is written so that it is no layout" {
+    let gap = "\n"
+    let (page, _) = drawn(vein"""
+<span>${gap}</span>
+""")
+    assert page == "<span>&#x000A;</span>"
+    let more = " \r\n\t\n"
+    let (mixed, _) = drawn(vein"""
+<p>${more}</p>
+""")
+    assert mixed == "<p>&#x0020;\n\t\n</p>"
+    let word = "a\n"
+    let none = ""
+    let (rest, _) = drawn(vein"""
+<p title="${gap}">${word}${none}</p>
+""")
+    assert rest == "<p title=\"\n\">a\n</p>"
+}

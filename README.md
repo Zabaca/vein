@@ -53,6 +53,8 @@ pub fn root() {}
 
 In a template, white space that holds a line break between elements is layout and isn't part of the page, on the server as in the browser. Inside a `<pre>` and a `<textarea>` it is kept. For a space between two elements on separate lines, put them on one line.
 
+What a `vein"…"` template's hole holds is never layout: a text that is only spaces or line breaks is on the page as it is, so `white-space: pre-wrap` shows a typed line break, also one alone between two links. The template's own white space on either side of it stays with it, as with any other text. A plain `html"…"` template knows nothing of this and loses such a text.
+
 ### Values in attributes
 
 A value is written where it stands, escaped, as in `class="${kind}"` or `value="${m.name}"`. Where [Blood's `html` package](https://github.com/anomalyco/blood) takes none, because text there could run a script or load something, the value is left out, and the server's output and the browser's console say so once, with the attribute and the element.
@@ -86,7 +88,7 @@ These take one line, or one attribute:
 | What | Write |
 |---|---|
 | Send the visitor to another page after a message, from a page or a component | `ev.visit("/done")` in `on`. With a message that saves, they go once it is saved, and stay if that fails. A server function sends them with `visit.redirect("/done")` |
-| Keep the place in a scrolled list when rows come above | `<ul data-v-scroll>`, with a `vein.key` on each row. The row at its top stays there, also when the list is scrolled to its very top, as for a button that brings older rows |
+| Keep the place in a scrolled list when rows come above | `<ul data-v-scroll>`, with a `vein.key` on each row. The row at its top stays there, also when the list is scrolled to its very top. A button for older rows may sit above the rows, in an element with a key or without one, or inside the first row: the place is held by a row that was in sight, not by what was pressed above them, and where only the button was in sight, by the first row below it |
 | Keep a list at its bottom while it is there, as a chat | `<ul data-v-scroll="bottom">`, with a `vein.key` on each row. It also starts there. On a link to a page that draws the same list with a row that was in sight, as when a thread opens beside it, it keeps its place; a new list, or one with other rows, starts at its bottom, and back and forward go to where they were. A list inside a component is new on every page |
 | Say where the focus goes when what has it goes away | `data-v-focus` on the field to take it, or on an element around it. The nearest one counts |
 | Show in the title of a background tab that something is new | `data-v-away` on an element of the page, and a `title` that says so, such as `Inbox (3)` |

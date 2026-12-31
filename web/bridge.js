@@ -332,14 +332,17 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   // Parses what the app drew. In a drawing, a formula or straight in a table, a row means something else to the parser
   // than by itself, so with a list there the rows are put back and parsed with the rest.
   const draft = html => {
-    tpl.innerHTML = html
+    read_html(tpl, html)
     if (html.includes('<!--vein-left-out ')) say_left_out()
     if (!/<(svg|math|table)[\s>]/i.test(html)) return
     const notes = document.createTreeWalker(tpl.content, NodeFilter.SHOW_COMMENT)
     while (notes.nextNode()) {
       const up = notes.currentNode.parentElement
       if (notes.currentNode.data[4] !== '@' || !up || (up.namespaceURI === root.namespaceURI && up.nodeName !== 'TABLE')) continue
-      tpl.innerHTML = html.replace(/<!--vein@(\d+)-->/g, (all, i) => (drawn[i] ? whole(drawn[i]) : all))
+      read_html(
+        tpl,
+        html.replace(/<!--vein@(\d+)-->/g, (all, i) => (drawn[i] ? whole(drawn[i]) : all)),
+      )
       say_left_out()
       return
     }
@@ -503,11 +506,20 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
         // Where rows have keys, what else is in the list is no row, such as a button for older ones.
         keyed = el.querySelector(':scope > [data-v-key]'),
         rows = []
+      let button = false // one without a key was pressed, and is in sight
       for (const row of end && !all ? [] : el.children) {
-        if (keyed && !row.hasAttribute('data-v-key')) continue
-        const box = row.getBoundingClientRect()
-        if (box.top >= top + s.clientHeight) break
-        if (box.bottom > top && rows.push([row, box.top - top, row.previousElementSibling, row.getAttribute('data-v-key')]) === 20) break
+        const box = row.getBoundingClientRect(),
+          below = box.top >= top + s.clientHeight
+        if (keyed && !row.hasAttribute('data-v-key')) {
+          if (under.has(row) && !below && box.bottom > top) button = true
+          continue
+        }
+        // Where all that is in sight was pressed, as a button that fills the list, the first row below it is noted too.
+        if (below && !((button || rows.length) && rows.every(([r]) => under.has(r)))) break
+        if (below || box.bottom > top) {
+          rows.push([row, box.top - top, row.previousElementSibling, row.getAttribute('data-v-key'), row.nextElementSibling])
+          if (below || rows.length === 20) break
+        }
       }
       return { el, end, rows, atTop: s.scrollTop <= 0 }
     })
@@ -521,7 +533,18 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
       // A list to be kept at its bottom starts there.
       if (was?.end || (!placed.has(el) && el.getAttribute('data-v-scroll') === 'bottom')) s.scrollTop = s.scrollHeight
       else {
-        const kept = was?.rows.find(([row]) => el.contains(row))
+        const left = was?.rows.filter(([row]) => el.contains(row)) ?? []
+        let kept = left[0]
+        // What was pressed, first in the list and with other rows now right below it, holds a button above the rows: it
+        // is no place to keep. A row with such a button in it gets the new ones above itself, and stays the place.
+        if (
+          kept &&
+          under.has(kept[0]) &&
+          kept[0] === el.querySelector(':scope > [data-v-key]') &&
+          kept[0].previousElementSibling === kept[2] &&
+          kept[0].nextElementSibling !== kept[4]
+        )
+          kept = left.find(([row]) => !under.has(row))
         // At the very top, only what came above the row in the list moves it: what else comes is there to be seen.
         if (kept && (!was.atTop || kept[0].previousElementSibling !== kept[2]))
           s.scrollTop += kept[0].getBoundingClientRect().top - topOf(s) - kept[1]
@@ -543,7 +566,8 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   // What is open over the page, the newest last: elements with `@dismiss` or `aria-modal="true"`. Each has where the
   // focus was when it came, and behind that where it was for what had brought that, to go back to.
   let layers = [],
-    pressed = null // the last thing clicked: some browsers don't give a button the focus
+    pressed = null, // the last thing clicked: some browsers don't give a button the focus
+    under = new WeakSet() // it and all it was in then
   function settle_layers(before) {
     const now = [...root.querySelectorAll(`[data-v-dismiss], ${MODAL}`)],
       gone = layers.filter(l => !now.includes(l.el)).reverse()
@@ -1129,6 +1153,7 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
     'click',
     ev => {
       pressed = ev.target.closest?.('button, a[href], input, select, textarea, summary, [tabindex]') ?? pressed
+      under = new WeakSet(ev.composedPath())
       outside = []
       for (const { el } of layers.toReversed()) {
         const inside = ev.composedPath().includes(el) || (ev.detail && down.includes(el))
@@ -1186,7 +1211,8 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   const early = []
   if (server) {
     // Before the program: should it stop over its state, the page is drawn anew at once.
-    strip(root)
+    // The server has left no layout in its page, so all the white space there is stays, as in a `pre`.
+    strip(root, true)
     if (run(RESTORE, server_kept) === MISFIT) throw Error(text(WHY))
     for (const el of root.querySelectorAll('input, textarea'))
       if (el.type === 'file' ? el.files.length : el.value !== el.defaultValue)
@@ -1359,7 +1385,24 @@ const keyOf = n =>
 // JSX's rule: whitespace that spans a line break is layout of the source, not content. White space as HTML has it, so
 // not a no-break space. The server's page is written by the same rule: see `laid_out` in `server.blood`.
 const layout = s => s.includes('\n') && !/[^\t\n\f\r ]/.test(s)
-const blank = n => n.nodeType === 3 && layout(n.data)
+const blank = n => n.nodeType === 3 && layout(n.data) && !kept_space.has(n)
+// White space from a hole starts with a reference of its own (`template.blood`), and is no layout. Once parsed it looks
+// like any other, so the texts that hold some are noted.
+const kept_space = new WeakSet()
+const REFERENCE = /&#x00(?:0A|20|09|0C);/g,
+  MARKED = '\uE002\uE003'
+function read_html(t, html) {
+  const marked = html.replace(REFERENCE, `${MARKED}$&`)
+  t.innerHTML = marked
+  if (marked === html) return
+  const texts = document.createTreeWalker(t.content, NodeFilter.SHOW_TEXT)
+  while (texts.nextNode()) {
+    const n = texts.currentNode
+    if (!n.data.includes(MARKED)) continue
+    n.data = n.data.replaceAll(MARKED, '')
+    kept_space.add(n)
+  }
+}
 
 // Of the render under way: the last `autofocus` element added, the app's lists, whether a row was missing, and the rows
 // the app sent as values.
@@ -1374,7 +1417,7 @@ let clicked = null,
 // browser would go on to do what the other one does.
 const PRESSED = 'button, a, [role="button"], input[type="button"], input[type="submit"], input[type="reset"]'
 const another = (have, want) =>
-  have.nodeName !== want.nodeName || ['data-v-click', 'type'].some(a => have.getAttribute(a) !== want.getAttribute(a))
+  have.nodeName !== want.nodeName || ['data-v-click', 'type'].some(a => have.getAttribute?.(a) !== want.getAttribute?.(a))
 
 // A row sent as its values is one of a shape: the fixed text of its HTML, with a value between each two parts. The
 // browser parses a shape once, and after that a row is a copy of it, or the element it already is, with its texts and
@@ -1405,7 +1448,10 @@ function compile({ parts }, vals) {
   // A `&` or a carriage return just before a value could make one thing of the two.
   if (parts.some((p, i) => /[\uE000\uE001]/.test(p) || (i < vals.length && /\r$|&#?[a-z0-9]*$/i.test(p)))) return null
   const t = document.createElement('template')
-  t.innerHTML = parts.reduce((html, part, i) => `${html}\uE000${i - 1}\uE001${part}`)
+  read_html(
+    t,
+    parts.reduce((html, part, i) => `${html}\uE000${i - 1}\uE001${part}`),
+  )
   const top = [...t.content.childNodes].filter(n => !blank(n)),
     proto = top[0]
   if (top.length !== 1 || proto.nodeType !== 1) return null
@@ -1553,7 +1599,7 @@ function update(row, { shape: { made }, vals }) {
 
 const parse = html => {
   const t = document.createElement('template')
-  t.innerHTML = html
+  read_html(t, html)
   return [...t.content.childNodes].filter(n => !blank(n))
 }
 

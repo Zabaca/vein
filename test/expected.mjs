@@ -159,6 +159,80 @@ ok('presses made before the script are done after what it sends at once', given.
   ok('and the reader sees the same spaces', woken[1] === drawn[1], [drawn[1], woken[1]])
 }
 
+// white space with a line break that comes from a hole
+{
+  const still = await (await b.newContext({ javaScriptEnabled: false })).newPage()
+  await still.goto(u + 'lines')
+  const read = p =>
+    p.evaluate(() =>
+      Object.fromEntries(
+        ['alone', 'own', 'rows', 'part', 'space', 'layout', 'came'].map(id => [id, document.getElementById(id)?.textContent]),
+      ),
+    )
+  // Around a hole on a line of its own, the template's white space stays with what the hole holds, but not alone.
+  const spread = gap => `one${gap}two${gap}${gap}longer words${gap}`
+  const want = (gap, more) => ({
+    alone: `\n  ${gap}\n`,
+    own: spread(gap),
+    rows: spread(gap) + (more ? spread('\n') : ''),
+    part: spread(gap),
+    space: '\n   \n',
+    layout: '',
+    came: more ? '\n' : undefined,
+  })
+  const holds = async (name, p, gap, more = false) => {
+    const got = await read(p),
+      wanted = want(gap, more)
+    const off = Object.keys(wanted).filter(k => got[k] !== wanted[k])
+    ok(name, !off.length, off.map(k => [k, got[k], wanted[k]]))
+  }
+  await holds('a line break from a hole is in the server’s page', still, '\n')
+  p = await open('lines')
+  await holds('and stays as the page wakes', p, '\n')
+  const count = () => p.getByRole('button', { name: 'Count' }).click()
+  await count()
+  await holds('a word takes its place', p, 'x')
+  await count()
+  await holds('and white space with line breaks comes after a change, as it is', p, ' \n\t\n ', true)
+  p = await open('')
+  await p.evaluate(() => {
+    const a = Object.assign(document.createElement('a'), { href: '/lines', textContent: 'there' })
+    document.getElementById('app').append(a)
+    a.click()
+  })
+  await p.locator('h1', { hasText: 'Lines' }).waitFor()
+  await holds('also on a page come to by a link', p, '\n')
+}
+
+// "Older" above the rows of a list: the row in sight stays
+for (const scrolls of ['box', 'wall'])
+  for (const where of ['keyed', 'plain', 'first', 'tall']) {
+    // The tall one fills the list, so that only the button is in sight.
+    for (const at of [0, 30]) {
+      p = await open(`older/${where}/${scrolls}`)
+      const top = () =>
+        p.evaluate(boxed => {
+          const list = document.getElementById('list'),
+            row = [...list.children].find(r => r.textContent.trim().endsWith('a 100'))
+          return row.getBoundingClientRect().top - (boxed ? list.getBoundingClientRect().top : 0)
+        }, scrolls === 'box')
+      await p.evaluate(
+        ([at, boxed]) => ((boxed ? document.getElementById('list') : document.scrollingElement).scrollTop = at),
+        [at, scrolls === 'box'],
+      )
+      const was = await top()
+      // Pressed where it is: Playwright's own click would first scroll the button into sight.
+      await p.getByRole('button', { name: 'Older' }).dispatchEvent('click')
+      await p.locator('#list li', { hasText: 'a 97' }).waitFor({ state: 'attached' })
+      const is = await top()
+      ok(
+        `older rows from a button (${where}, ${scrolls}, ${at ? 'a little below the top' : 'at the top'}) leave the row where it was`,
+        Math.abs(is - was) < 2,
+        [was, is],
+      )
+    }
+  }
+
 // while the next page loads
 p = await open('')
 release = await hold(p, '**/_vein/data')

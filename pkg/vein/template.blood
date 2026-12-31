@@ -11,6 +11,9 @@ pub trait Hole {
 impl Hole for str {
     fn write(v: str, mut b: Template) {
         if b.log != 0 { b.value(v, false) }
+        // White space in a text would read as the layout of the template (`laid_out` in `server.blood`, `layout` in
+        // `bridge.js`). A character reference is no layout to either, and the browser reads it as the same character.
+        else if b.at == .Text && blank(v) { b.emit(written(v)) }
         // An empty text loses nothing where `html` takes none.
         else if v.is_empty() && b.at != .Before { b.inner.val(v) }
         else { b.put(v) { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
@@ -181,6 +184,30 @@ fn drawing_row() -> u64 {
     if on { log } else { 0 }
 }
 
+/// White space as HTML has it, and nothing else.
+priv fn blank(s: str) -> bool {
+    let bytes: [u8] = s
+    for c in bytes { if !spacing(c) { return false } }
+    !s.is_empty()
+}
+
+/// White space from a hole, its first character as a reference spelled as nobody writes one: `bridge.js` knows it by
+/// that. A carriage return becomes the line feed the browser would make of it.
+priv fn written(s: str) -> str {
+    let bytes: [u8] = s
+    let out = ""
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c == 13 && i + 1 < bytes.len() && bytes[i + 1] == 10 { continue }
+        if out.is_empty() {
+            out.push(if c == ' ' { "&#x0020;" } else if c == 9 { "&#x0009;" } else if c == 12 { "&#x000C;" } else { "&#x000A;" })
+        } else {
+            out.push(if c == ' ' { " " } else if c == 9 { "\t" } else if c == 12 { s[i..i + 1].clone() } else { "\n" })
+        }
+    }
+    out
+}
+
 /// A value of a row. `css`: it is an `html.Css.Value`.
 fn Template.value(mut b: Template, v: str, css: bool) {
     let bytes: [u8] = v
@@ -190,6 +217,8 @@ fn Template.value(mut b: Template, v: str, css: bool) {
         if c == 0 || c == 13 { b.bad = true; return }
         if c == '&' || c == '<' || c == '>' || c == '"' || c == 39 { special = true }
     }
+    // White space in a text is written another way than a value is: see [[written]].
+    if b.at == .Text && blank(v) { b.bad = true; return }
     // A style takes a number and a CSS value, and other attributes that aren't plain take no CSS value.
     if b.at == .Quoted && !b.plain && (if b.styles() { !css && !v.is_empty() && !is_number(v) } else { css }) { b.bad = true; return }
     // Inside a drawing or a formula `html` has rules of its own for attributes.
