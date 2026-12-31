@@ -6,39 +6,85 @@
 // from, and is copied out while the mark still fits. After any change to those files Blood builds it.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
-import { basename, join } from 'path'
+import { basename, dirname, join } from 'path'
 import { blood, cc, halves, native, root, wasm, wasmLd } from '../tools/blood.mjs'
 
 const cache = join(homedir(), '.cache/blood'),
   store = join(cache, 'vein-built')
 
-/** Changes with the compiler, how it is run, and any file of the packages, committed or not. */
-async function markNow() {
-  const hash = new Bun.CryptoHasher('sha256')
-  const add = part => hash.update(`${part.length}:`).update(part)
-  add((await blood(['--version'])).text)
-  add(`${cc} ${wasmLd}`)
-  const from = ['pkg', 'examples', 'test/menubox', 'test/probe', 'workspace.blood', 'package.lock', 'tools/blood.mjs', 'test/build.mjs']
-  const listed = Bun.spawnSync(['git', 'ls-files', '-co', '--exclude-standard', '--', ...from], { cwd: root })
-  if (!listed.success) throw Error(listed.stderr.toString())
-  for (const f of listed.stdout.toString().split('\n')) {
-    if (!f || !existsSync(join(root, f))) continue
-    add(f)
-    add(readFileSync(join(root, f)))
+/** The name of a package.blood's own package: the `name:` directly inside `Package {`, not one of a `Dep`'s. */
+function nameOf(text) {
+  let depth = 0
+  for (const [token, name] of text.matchAll(/\/\/.*|name:\s*"([^"\n]*)"|"[^"\n]*"|[{}]/g)) {
+    if (token === '{') depth++
+    else if (token === '}') depth--
+    else if (name && depth === 1) return name
   }
-  return hash.digest('hex')
+}
+
+/**
+ * A mark for each package, by its name. It changes with the files of the package, of the packages its package.blood
+ * names, and of theirs in turn, committed or not, and with what counts for all: the compiler, how it is run, the
+ * workspace, the lock and the two scripts that build. Whatever can't be followed from a package.blood counts every
+ * file of the repository, so that a stale output is never taken for a fresh one.
+ */
+export async function marks(names) {
+  const listed = Bun.spawnSync(['git', 'ls-files', '-co', '--exclude-standard'], { cwd: root })
+  if (!listed.success) throw Error(listed.stderr.toString())
+  const files = listed.stdout
+    .toString()
+    .split('\n')
+    .filter(f => f && existsSync(join(root, f)))
+  const packages = files
+    .filter(f => basename(f) === 'package.blood')
+    .map(f => {
+      const text = readFileSync(join(root, f), 'utf8')
+      return { dir: dirname(f), text, name: nameOf(text) }
+    })
+  // A file belongs to the deepest package it is in: pkg/vein/server is a package of its own, not a part of pkg/vein.
+  const owner = f => {
+    for (let d = dirname(f); ; d = dirname(d)) {
+      const its = packages.find(p => p.dir === d)
+      if (its || d === '.') return its
+    }
+  }
+  const compiler = (await blood(['--version'])).text
+
+  return Object.fromEntries(
+    names.map(name => {
+      const uses = new Set(packages.filter(p => p.name === name))
+      let doubt = !uses.size
+      // A Set also gives what is added to it while it is walked, so this follows the names all the way.
+      for (const { text } of uses) {
+        // A folder named by its path, not by its package's name.
+        if (/\.Path\b|"\.\.?\//.test(text)) doubt = true
+        for (const other of packages) if (text.includes(`"${other.name}"`)) uses.add(other)
+      }
+      const hash = new Bun.CryptoHasher('sha256')
+      const add = part => hash.update(`${part.length}:`).update(part)
+      add(compiler)
+      add(`${cc} ${wasmLd}`)
+      const all = ['workspace.blood', 'package.lock', 'tools/blood.mjs', 'test/build.mjs']
+      for (const f of files)
+        if (doubt || all.includes(f) || uses.has(owner(f))) {
+          add(f)
+          add(readFileSync(join(root, f)))
+        }
+      return [name, hash.digest('hex')]
+    }),
+  )
 }
 
 /** Builds three apps for the page and two servers into test-out/, and ends the run when one fails. */
 export async function build() {
   for (const d of ['static', 'server', 'probe/files']) mkdirSync(join(root, 'test-out', d), { recursive: true })
   mkdirSync(store, { recursive: true })
-  const mark = await markNow()
+  const mark = await marks(['todo', 'counter', 'probe', 'todoserver', 'probeserver'])
   const kept = (compile, name, to) => async () => {
     const at = join(root, to),
       copy = join(store, basename(to)),
       its = `${copy}.mark`
-    if (existsSync(its) && readFileSync(its, 'utf8') === mark) {
+    if (existsSync(its) && readFileSync(its, 'utf8') === mark[name]) {
       cpSync(copy, at)
       return { code: 0 }
     }
@@ -47,7 +93,7 @@ export async function build() {
     // The mark last, so that a copy cut off halfway is never taken for a whole one.
     rmSync(its, { force: true })
     cpSync(at, copy)
-    writeFileSync(its, mark)
+    writeFileSync(its, mark[name])
     return r
   }
   // One after the other for each kind: the compiler gives up on a build when enough others start.
