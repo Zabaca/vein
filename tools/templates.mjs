@@ -177,6 +177,11 @@ function declared(tokens, into) {
         if (tokens[body].v === 'fails' || tokens[body].v === 'needs') body = close(tokens, body + 1)
         body++
       }
+      if (tokens[end + 1]?.v === '->') {
+        const name = tokens[i + 1]?.v
+        if (!into.returns.has(name)) into.returns.set(name, new Set())
+        into.returns.get(name).add(typeAt(tokens, end + 2))
+      }
       if (tokens[body]?.v === '{') fns.push({ from: tokens[body].at, to: tokens[close(tokens, body)]?.at ?? Infinity, body, params })
     }
   }
@@ -271,6 +276,78 @@ function typeOf(code, file, fn, known) {
   return type === 'Self' ? fn.self : type
 }
 
+const html = type => type === 'Html' || type === 'Vec<Html>'
+
+/** The tokens of what `let` binds, from `from`: to the end of its line, or of the bracket that is open there. */
+function bound(tokens, from, file) {
+  let depth = 0,
+    i = from
+  for (; i < tokens.length; i++) {
+    const v = tokens[i].t === 'p' && tokens[i].v
+    if (v === '{' || v === '(' || v === '[') depth++
+    else if (v === '}' || v === ')' || v === ']') depth--
+    if (depth < 0) break
+    if (depth === 0 && (!tokens[i + 1] || file.lineOf(tokens[i + 1].at) !== file.lineOf(tokens[i].at)) && tokens[i + 1]?.v !== '.') {
+      i++
+      break
+    }
+  }
+  return tokens.slice(from, i)
+}
+
+/**
+ * Whether the expression in a hole is HTML, where the sources say so for certain: more is followed than [[typeOf]]
+ * does, to a list's rows, what a `let` binds and what a function answers with.
+ */
+function isHtml(code, file, fn, known, seen = new Set()) {
+  if (!code.length) return false
+  const type = typeOf(code, file, fn, known)
+  if (type) return html(type)
+  if (code[0].v === 'if') {
+    const open = code.findIndex(x => x.v === '{')
+    if (open < 0 || code.slice(0, open).some(x => x.v === 'is')) return false
+    return isHtml(code.slice(open + 1, close(code, open)), file, fn, known, seen)
+  }
+  // A call that is the whole expression: `name(..)` or `a.b(..)`.
+  const open = code.findIndex(x => x.v === '(')
+  if (open > 0 && close(code, open) === code.length - 1) {
+    const path = code
+      .slice(0, open)
+      .map(x => x.v)
+      .join('')
+    if (/^(vein\.(time|put|put_with)|html\.Html\.(concat|empty|raw_trusted))$/.test(path)) return true
+    if (/^\w+\.each$/.test(path)) return fn?.params.get(code[0].v) === 'Page'
+    const returns = open === 1 && known.returns.get(path)
+    return !!returns && returns.size === 1 && html([...returns][0])
+  }
+  if (code.length !== 1 || code[0].t !== 'id' || !fn || seen.has(code[0].v)) return false
+  // The last `let` of that name before the hole.
+  const { tokens } = file,
+    name = code[0].v
+  seen.add(name)
+  for (let i = tokens.findLastIndex(x => x.at < fn.at); i > fn.body; i--) {
+    if (tokens[i].v !== name || tokens[i - 1].v !== 'let') continue
+    // One whose block has ended, or a later binding of another kind, leaves the type unsaid.
+    for (let k = i, depth = 0; k < tokens.length && tokens[k].at < fn.at; k++) {
+      if (tokens[k].v === '{') depth++
+      else if (tokens[k].v === '}' && --depth < 0) return false
+    }
+    if (rebound(file, { ...fn, body: i + 1 }, name)) return false
+    if (tokens[i + 1]?.v === ':') return html(typeAt(tokens, i + 2))
+    return tokens[i + 1]?.v === '=' && isHtml(bound(tokens, i + 2, file), file, fn, known, seen)
+  }
+  return false
+}
+
+/** Why there is no place for HTML in these, and what to write instead. */
+const NO_HTML = {
+  script: 'what is in it is code.\nPut what the script needs into an attribute of an element, such as data-rows="${…}", and read it there.',
+  style: 'what is in it is CSS.\nWrite the rules in app.css, and a number or a colour as ${…} in them or in a style="…".',
+  textarea: 'it holds text, which would show the tags.\nWrite its text, such as <textarea>${m.text}</textarea>, with a str.',
+  title: 'it holds text, which would show the tags.\nWrite its text, such as <title>${m.name}</title>, with a str.',
+  template: 'Vein can’t fill one.\nWrite the rows where they are to show, such as <ul>${rows}</ul>.',
+}
+
 /** Whether a hole plainly holds a message: a variant of an enum that derives `vein.Msg`. */
 function message(code, messages) {
   let k = 0
@@ -317,13 +394,21 @@ function mistakesIn(template, file, fn, known, all, say) {
     if (part?.hole && message(part.hole, known.messages))
       say(part.at, `A message goes only after an event's name, but this one is ${written}.\nWrite: @click=${shown(part)}`)
   }
+  // A hole of HTML in `place`, which takes none.
+  const noHtml = (part, place) => {
+    if (part?.hole && isHtml(part.hole, file, fn, known))
+      say(part.at, `A \`<${place}>\` takes no HTML, and \`${shown(part)}\` is HTML: ${NO_HTML[place]}`)
+  }
   let i = 0,
-    tag = null
+    tag = null,
+    templates = 0
   while (i < parts.length) {
     const part = parts[i]
     if (tag === null) {
-      if (part.hole) stray(part, 'in the text of the page')
-      else if (text(i, '<!--')) {
+      if (part.hole) {
+        stray(part, 'in the text of the page')
+        if (templates) noHtml(part, 'template')
+      } else if (text(i, '<!--')) {
         for (i += 4; i < parts.length && !text(i, '-->'); i++);
         i += 3
         continue
@@ -338,9 +423,14 @@ function mistakesIn(template, file, fn, known, all, say) {
     }
     if (!part.hole && part.c === '>') {
       i++
+      if (tag === 'template') templates++
+      else if (tag === '/template') templates--
       // Inside these, `<` begins no tag.
       if (['script', 'style', 'textarea', 'title'].includes(tag))
-        for (const end = '</' + tag; i < parts.length && !text(i, end); i++) stray(parts[i], 'in the text of the page')
+        for (const end = '</' + tag; i < parts.length && !text(i, end); i++) {
+          stray(parts[i], 'in the text of the page')
+          noHtml(parts[i], tag)
+        }
       tag = null
       continue
     }
@@ -424,7 +514,7 @@ function sources(app) {
 
 /** Reads the app's sources. `files` gives them instead, as a name and its text. */
 function read(app, files = sources(app).map(f => [relative(app, f), readFileSync(f, 'utf8')])) {
-  const known = { structs: new Map(), messages: new Set() }
+  const known = { structs: new Map(), messages: new Set(), returns: new Map() }
   const read = files.map(([name, source]) => {
     const starts = [0]
     for (let i = source.indexOf('\n'); i >= 0; i = source.indexOf('\n', i + 1)) starts.push(i + 1)

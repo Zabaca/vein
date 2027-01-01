@@ -1784,7 +1784,11 @@ function node(have, want, pre) {
   }
   // A slot as a component drew it: what is in the one on the page is the giver's.
   if (have.nodeName === 'VEIN-S') return have.setAttribute('style', want.getAttribute('style'))
-  for (const { name, value } of want.attributes) if (have.getAttribute(name) !== value) have.setAttribute(name, value)
+  for (const { name, value, namespaceURI } of want.attributes)
+    if (have.getAttribute(name) !== value)
+      // As a drawing's `xlink:href`, which by its name alone would be another attribute.
+      if (namespaceURI) have.setAttributeNS(namespaceURI, name, value)
+      else have.setAttribute(name, value)
   if (have.attributes.length !== want.attributes.length)
     for (const { name } of [...have.attributes]) if (!want.hasAttribute(name)) have.removeAttribute(name)
   // Patched from HTML, so what was set on it as a row no longer says what it has.
@@ -1796,5 +1800,29 @@ function node(have, want, pre) {
     if (have.value !== want.value) have.value = want.value
     return
   }
+  if (have.nodeName === 'SELECT') return choose(have, () => children(have, want, pre))
   children(have, want, pre || have.nodeName === 'PRE')
+}
+
+// Patches a `select`. What was chosen stays chosen, by its value, though its choices change, and moving them would
+// lose it. The app has its say when it marks another one `selected` than before.
+function choose(select, patch) {
+  const marked = () => JSON.stringify([...select.options].filter(o => o.defaultSelected).map(o => o.value))
+  const before = marked(),
+    chosen = [...select.selectedOptions].map(o => [o, o.value])
+  patch()
+  const all = [...select.options],
+    after = marked()
+  // Nothing was chosen, as when there were no choices: the browser has picked.
+  if (after === before && !chosen.length) return
+  const kept = chosen.map(([o, v]) => (all.includes(o) && o.value === v ? o : all.find(x => x.value === v)))
+  // Where the app has marked anew, or nothing chosen is left, it is as on a first visit.
+  const again = (after !== before && after !== '[]') || (chosen.length > 0 && !kept.some(Boolean))
+  for (const o of all) {
+    const on = again ? o.defaultSelected : kept.includes(o)
+    // In a list of one choice, taking the mark off one would pick another in between.
+    if (select.multiple || on) o.selected = on
+  }
+  // None of its own to go back to: the first, as the browser would have it.
+  if (!select.multiple && again && after === '[]') select.selectedIndex = all.findIndex(o => !o.matches(':disabled'))
 }

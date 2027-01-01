@@ -66,18 +66,60 @@ test "what is left out is named once, with the attribute and the element" {
 <img srcset="${set}"><img srcset="${set}">
 """)
     assert b.len() == 1 && b[0].contains("`srcset` attribute of a <img>")
-    let rows: Vec<html.Html> = [vein"""
-<option>a</option>
-"""]
-    let (select, c) = drawn(vein"""
-<select>${rows}</select>
-""")
-    assert select == "<select></select>" && c.len() == 1 && c[0].contains("inside <select>")
     // Nothing is said of what is written, nor of an empty text.
     let (_, none) = drawn(vein"""
 <p class="${script}" style="${""}">${script}</p><textarea>${script}</textarea><a href="/t/${set}">x</a>
 """)
     assert none.is_empty()
+}
+
+test "HTML goes into a select and a drawing" {
+    let harm = "<script>x</script>"
+    let rows: Vec<html.Html> = [vein"""
+<option>${harm}</option>
+"""]
+    let (select, a) = drawn(vein"""
+<select>${rows}</select>
+""")
+    assert select == "<select><option>&lt;script&gt;x&lt;/script&gt;</option></select>" && a.is_empty()
+    let shape = vein"""
+<g><title>${harm}</title></g>
+"""
+    let (svg, b) = drawn(vein"""
+<svg>${shape}</svg>
+""")
+    assert svg == "<svg><g><title>&lt;script&gt;x&lt;/script&gt;</title></g></svg>" && b.is_empty()
+}
+
+test "HTML that is read another way in a drawing or a select stays out, and that is said" {
+    let to = "javascript:alert(1)"
+    for part in [
+        html"""
+<animate attributeName="href" to="${to}"/>
+""",
+        html"""
+<SET attributeName="href" to="${to}"/>
+""",
+        html"""
+<script href="${to}"></script>
+""",
+        html"""
+<style>a {}</style>
+""",
+        html"""
+<title><b>x</b></title>
+""",
+        html.Html.raw_trusted("<![CDATA[x]]>"),
+    ] {
+        let (svg, said) = drawn(vein"""
+<svg>${part}</svg>
+""")
+        assert svg == "<svg></svg>" && said.len() == 1 && said[0].contains("inside <svg>")
+        let (select, more) = drawn(vein"""
+<select>${part}</select>
+""")
+        assert select == "<select></select>" && more.len() == 1 && more[0].contains("inside <select>")
+    }
 }
 
 test "a form with @submit and no way of its own is sent by POST without scripts" {

@@ -16,7 +16,7 @@ A web framework for Blood. `README.md` says how it works.
 - Blood tests: `blood pkg fetch`, then `blood test` with the packages you changed and those that use them, out of `pkg/vein pkg/vein/server examples/todo examples/todoserver examples/counter test/probe/page` (all: about 4 minutes).
 - Browser checks by what changed, each `test/<name>.mjs`:
   - `examples/counter`: `counter`. `examples/todoserver`: `server`, `pages`, `live`, `files`, `access`, `dev`. `examples/todo`, `examples/web`: those and `app`.
-  - `test/probe`: `probe`, `rows`, `expected`, `components`, `dialogs`, `styles`, `stops`, `sockets`, `mistakes`, `devsockets`.
+  - `test/probe`: `probe`, `rows`, `expected`, `components`, `choices`, `dialogs`, `styles`, `stops`, `sockets`, `mistakes`, `devsockets`.
   - `pkg/vein/server`: `server`, `pages`, `live`, `files`, `access`, `sockets`, `mistakes`, `probe` (no visitor gets what is another's), and those for the feature, of `expected`, `dialogs`, `styles`.
   - `pkg/vein`, `web/bridge.js`: those for the feature, of all that `examples/` and `test/probe` have.
   - `tools/`: templates `events.test`; `vein/test` `waiting.test`; `vein dev` `dev`, `devsockets`; `vein new` `new`. `test/lib.mjs`: `leftovers.test`.

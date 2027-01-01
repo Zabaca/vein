@@ -166,3 +166,59 @@ test('a wrong type in a hole gets the hole’s line beside the template’s', ()
   const unknown = said.replace('app.Model', 'app.Other')
   expect(whichHole(unknown, '/app', [['app.blood', source]])).toBe(unknown)
 })
+
+// Places that take no HTML, each with HTML that the sources say for certain.
+const NO_HTML = [
+  ['script', '<script>${rows}</script>', /A `<script>` takes no HTML, and `\$\{rows\}` is HTML[^]*data-rows/],
+  ['style', '<style>${rows}</style>', /A `<style>` takes no HTML[^]*app\.css/],
+  ['textarea', '<textarea>${rows}</textarea>', /A `<textarea>` takes no HTML[^]*with a str/],
+  ['title', '<svg><title>${rows}</title></svg>', /A `<title>` takes no HTML[^]*with a str/],
+  ['template', '<template><ul>${rows}</ul></template>', /A `<template>` takes no HTML[^]*<ul>\$\{rows\}<\/ul>/],
+]
+const lists = template => `${APP}
+fn row(n: u64) -> html.Html { vein"<i>x</i>" }
+
+impl vein.Program<Msg, vein.NoReply> for Model {
+    fn draw(m: Self, mut page: vein.Page) -> html.Html {
+        let rows: Vec<html.Html> = [row(1)]
+        vein"""
+        ${template}
+        """
+    }
+}
+`
+for (const [place, written, says] of NO_HTML) {
+  test(`HTML in a <${place}> is refused at its line`, () => {
+    const source = lists(`<p>Hello</p>\n        ${written}`)
+    const [found, ...more] = read(source)
+    expect(more).toEqual([])
+    expect(`${found.line}:${found.column}`).toBe(where(source, '${rows}'))
+    expect(found.text).toMatch(says)
+  })
+}
+
+test('HTML is told by where it comes from', () => {
+  for (const hole of [
+    '${page.each("rows", move all)}',
+    '${row(1)}',
+    '${one}',
+    '${two}',
+    '${vein.time(0)}',
+    '${if m.count > 0 { row(1) } else { html.Html.empty() }}',
+    '${vein"<b>x</b>"}',
+  ]) {
+    const source = lists(`<textarea>${hole}</textarea>`).replace(
+      'let rows:',
+      'let one = page.each("one", move first)\n        let two = if m.count > 0 {\n            vein"<b>x</b>"\n        } else { html.Html.empty() }\n        let rows:',
+    )
+    expect([hole, read(source).length]).toEqual([hole, 1])
+  }
+})
+
+test('text and numbers stay welcome there, and HTML elsewhere', () => {
+  const source = lists(
+    '<textarea>${m.name}</textarea><title>${"${m.count}"}</title><style>.a { width: ${m.count}px }</style>' +
+      '<select>${rows}</select><svg>${page.each("r", move rows)}</svg><template></template><ul>${rows}</ul>',
+  )
+  expect(read(source)).toEqual([])
+})

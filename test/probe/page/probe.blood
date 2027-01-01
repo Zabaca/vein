@@ -2,7 +2,7 @@
 namespace probe
 
 @derive(std.Json, vein.Msg, Eq, Show)
-pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, Draft, Add, Count, Tick, Above, Below, Edit, Edited, Start, Sent, Go, Press, Bad, BadDraw, @vein.Msg(save: true) Leave, @vein.Msg(save: true) Save }
+pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, Draft, Add, Count, Tick, Above, Below, Edit, Edited, Fewer, Start, Sent, Go, Press, Bad, BadDraw, @vein.Msg(save: true) Leave, @vein.Msg(save: true) Save }
 
 @derive(std.Json, Eq, Show)
 pub enum Page {
@@ -41,6 +41,8 @@ pub enum Page {
     Lines
     /// A list with an "Older" button above its rows, by its path: `/older/{where the button is}/{box or wall}`.
     Older(str)
+    /// Drop-down lists and drawings filled from lists: see `choices.mjs`.
+    Choices
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -58,6 +60,7 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/faulty" { return .Some(Page.Faulty) }
     if path == "/boom" { return .Some(Page.Boom) }
     if path == "/lines" { return .Some(Page.Lines) }
+    if path == "/choices" { return .Some(Page.Choices) }
     if path.starts_with("/older/") { return .Some(Page.Older(path.clone())) }
     if path.starts_with("/chat") || path.starts_with("/wall") { return .Some(Page.Chat(path.clone())) }
     .None
@@ -180,6 +183,8 @@ pub struct Model {
     sent: u64 = 0
     /// With any, the page is a list of these.
     rows: Vec<Odd> = []
+    /// Choices taken from the front of the lists under `/choices`.
+    fewer: u64 = 0
     /// Set by a message after which `draw` makes a mistake.
     spoiled: bool = false
 }
@@ -441,6 +446,83 @@ fn lines(m: Model, mut page: vein.Page) -> html.Html {
     """
 }
 
+/// A choice, and the same as a shape.
+@derive(Eq, Hash)
+struct Choice { id: u64, label: str }
+
+impl vein.Row for Choice {
+    fn draw(c: Choice) -> html.Html {
+        vein"""
+        <option ${vein.key("${c.id}")} value="${"${c.id}"}">${c.label}</option>
+        """
+    }
+}
+
+@derive(Eq, Hash)
+struct Shape { id: u64, label: str }
+
+impl vein.Row for Shape {
+    fn draw(s: Shape) -> html.Html {
+        vein"""
+        <g ${vein.key("${s.id}")} data-label="${s.label}"><rect x="${s.id}" width="1" height="1"><title>${s.label}</title></rect><a href="${s.label}"><text y="2">${s.label}</text></a></g>
+        """
+    }
+}
+
+/// A shape with no tooltip and no text, which `each` sends to the browser as values once it knows it.
+@derive(Eq, Hash)
+struct Dot { id: u64 }
+
+impl vein.Row for Dot {
+    fn draw(d: Dot) -> html.Html {
+        vein"""
+        <circle ${vein.key("${d.id}")} r="1" data-id="${d.id}"></circle>
+        """
+    }
+}
+
+/// The ids are 10 to 12, with more before them for each `Above` and some taken away for each `Fewer`. After them comes
+/// what has been said, which a save adds to, and what is typed.
+fn choices(m: Model, mut page: vein.Page) -> html.Html {
+    let all: Vec<Choice> = []
+    for id in (10 - m.above + m.fewer)..13u64 { all.push(Choice { id, label: "Choice $id" }) }
+    for i in 0..m.said.len() { all.push(Choice { id: 100 + i, label: m.said[i].clone() }) }
+    if !m.draft.is_empty() { all.push(Choice { id: 99, label: m.draft.clone() }) }
+    let rows: Vec<Choice> = []
+    let shapes: Vec<Shape> = []
+    // Without keys, so that what is on the page is patched place by place.
+    let plain: Vec<html.Html> = []
+    let dots: Vec<Dot> = []
+    let marked: Vec<html.Html> = []
+    for c in all {
+        rows.push(Choice { id: c.id, label: c.label.clone() })
+        shapes.push(Shape { id: c.id, label: c.label.clone() })
+        plain.push(vein"""
+            <option>${c.label}</option>
+            """)
+        dots.push(Dot { id: c.id })
+        marked.push(vein"""
+            <option ${vein.key("${c.id}")} value="${"${c.id}"}" ${html.flag("selected", c.id == 11 + m.counted)}>${c.label}</option>
+            """)
+    }
+    // A tag that sets a link's address in a drawing, which `html` would not have let through there.
+    let moving: Vec<html.Html> = [html"""
+        <animate attributeName="href" to="javascript:window.broke=1"></animate>
+        """]
+    let options = page.each("choices", move rows)
+    vein"""
+    <div><h1>Choices</h1>
+    <button @click=${Msg.Above}>More</button> <button @click=${Msg.Fewer}>Fewer</button> <button @click=${Msg.Count}>Mark next</button> <button @click=${Msg.Save}>Store</button>
+    <input aria-label="Typed" value="${m.draft}" @input=${Msg.Draft}>
+    <select id="rows" aria-label="Rows">${options}</select>
+    <select id="plain" aria-label="Plain">${plain}</select>
+    <select id="marked" aria-label="Marked">${marked}</select>
+    <svg id="shapes" width="200" height="20">${page.each("shapes", move shapes)}</svg>
+    <svg id="dots" width="200" height="20"><g>${page.each("dots", move dots)}</g></svg>
+    <svg id="moving">${moving}</svg></div>
+    """
+}
+
 /// A list of rows under a button for older ones, which is in a keyed element of its own (`keyed`, or `tall`, which fills
 /// the list), in a plain one (`plain`) or in the first row (`first`). The box scrolls itself, or else the window does.
 fn older(path: str, above: u64) -> html.Html {
@@ -597,6 +679,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Page.Styles => styles(m, mut page)
             Page.Faulty => faulty(m)
             Page.Lines => lines(m, mut page)
+            Page.Choices => choices(m, mut page)
             Page.Older(path) => older(path, m.above)
             Page.Thing => vein"""
                 <article><h1>Thing</h1></article>
@@ -651,6 +734,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.Below => m.below += 3
             Msg.Edit => m.editing = true
             Msg.Edited => m.editing = false
+            Msg.Fewer => m.fewer += 1
             Msg.Start => m.started = true
             Msg.Sent => m.sent += 1
             Msg.Press => m.counted += 1

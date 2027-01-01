@@ -51,7 +51,11 @@ impl Hole for html.Html {
     fn write(v: html.Html, mut b: Template) {
         if b.log != 0 { b.nest(v) }
         else if html.Html.as_str(v).is_empty() { b.inner.val(v) }
-        else { b.put("") { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
+        else {
+            let text = html.Html.as_str(v).to_owned()
+            if b.takes_in(text) { b.put_in(move text) }
+            else { b.put("") { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
+        }
     }
 }
 impl Hole for html.Attr {
@@ -64,7 +68,12 @@ impl Hole for Vec<html.Html> {
     fn write(v: Vec<html.Html>, mut b: Template) {
         if b.log != 0 { b.place(.Text); for h in v { b.nest(h) } }
         else if v.is_empty() { b.inner.val(v) }
-        else { b.put("") { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
+        else {
+            let all = ""
+            for h in v { all.push(html.Html.as_str(h)) }
+            if b.takes_in(all) { b.put_in(move all) }
+            else { b.put("") { (mut to: html.Interpolator) -> () => to.val(v.clone()) } }
+        }
     }
 }
 
@@ -390,6 +399,9 @@ fn Template.opened(mut b: Template, closed: bool, after: u64) {
             if b.foreign == 0 { b.inside = tag.clone() }
             b.foreign += 1
         }
+    } else if among(tag, ["animate", "set"]) {
+        // In a drawing these can set an address, so a row that has one is held against `takes_in`.
+        b.bad = true
     } else if among(tag, ["script", "style", "textarea", "title", "iframe", "noscript", "noembed", "noframes", "xmp", "plaintext"]) {
         // Their insides are read as something else.
         b.bad = true
@@ -465,10 +477,55 @@ fn Template.nest(mut b: Template, h: html.Html) {
     }
     if !found {
         let bytes: [u8] = text
-        if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { b.bad = true; return }
+        // Nothing has followed this text, and the bridge may put a row's values into a drawing: see [[fits]].
+        if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() || !fits(text) { b.bad = true; return }
         b.out.push(text)
         b.shape.push(text)
     }
+}
+
+/// Whether HTML from a hole goes in here though `html` takes none: in a drawing, a formula or a `select`, when it
+/// reads there as it did where it was written.
+fn Template.takes_in(b: Template, h: str) -> bool {
+    b.foreign != 0 && b.at == .Text && b.inside != "template" && fits(h)
+}
+
+fn Template.put_in(mut b: Template, move h: str) {
+    b.inner.with_buffer { (mut to: html.Buffer) -> () => to.raw_trusted(h) }
+}
+
+/// Whether HTML written for the page at large is read the same inside a drawing, a formula or a `select`. A text and an
+/// attribute's value are escaped and stay what they are. What differs is an element whose insides are read another way
+/// in one place than in the other, where an escaped text could turn into markup or code; `<![CDATA[`; and in a drawing
+/// `<animate>` and `<set>`, which can give a link an address that `html` never saw. A `<title>`, as for a shape's
+/// tooltip, may hold text alone. Every `<` is looked at, quoted or not: a value has none.
+priv fn fits(h: str) -> bool {
+    let bytes: [u8] = h
+    let n = bytes.len()
+    let i = 0u64
+    loop {
+        i = std.bytes.find_byte(bytes, i, n, '<')
+        if i + 1 >= n { break }
+        i += 1
+        if bytes[i] == '!' && !says(bytes, i + 1, "--") { return false }
+        for tag in ["script", "style", "iframe", "noscript", "noembed", "noframes", "xmp", "plaintext", "animate", "set"] {
+            if tagged(bytes, i, tag) { return false }
+        }
+        for tag in ["title", "textarea"] {
+            if !tagged(bytes, i, tag) { continue }
+            let end = std.bytes.find_byte(bytes, i, n, '<')
+            if !(end + 1 < n && bytes[end + 1] == '/' && tagged(bytes, end + 2, tag)) { return false }
+        }
+    }
+    true
+}
+
+/// Whether the tag name at `i` is `name`.
+priv fn tagged(bytes: [u8], i: u64, name: str) -> bool {
+    if !says(bytes, i, name) { return false }
+    let wanted: [u8] = name
+    let end = i + wanted.len()
+    end == bytes.len() || spacing(bytes[end]) || bytes[end] == '/' || bytes[end] == '>'
 }
 
 /// Notes an `@submit` that comes as `vein.on("submit", ..)` in a hole.
@@ -622,6 +679,8 @@ fn Template.leave_out(mut b: Template) {
     }
     let takes: str = if b.styles() {
         "A style takes a number, and a colour or a length as an html.Css.Value"
+    } else if b.at == .Text && b.inside != "template" {
+        "HTML goes in there only without a script, style, animate or set element, or another that is read differently there"
     } else {
         "html takes none there"
     }

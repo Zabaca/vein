@@ -68,7 +68,17 @@ vein"""
 """
 ```
 
-Also left out, and said: a value in `srcset` or in an `on..` attribute such as `onclick`, a text in the code of a `<style>` or `<script>`, and HTML from a hole inside an `<svg>` or a `<select>`. An address that `html` refuses, such as a `javascript:` one, is written as `about:invalid`.
+Also left out, and said: a value in `srcset` or in an `on..` attribute such as `onclick`, and a text in the code of a `<style>` or `<script>`. An address that `html` refuses, such as a `javascript:` one, is written as `about:invalid`.
+
+### Drop-down lists and drawings
+
+A `<select>`, an `<svg>` and a `<math>` take HTML from a hole as a `<ul>` does, also from `page.each`: `<select>${options}</select>`, `<svg>${shapes}</svg>`.
+
+- **What was chosen in a `<select>` stays chosen** when its choices change, told by its `value`, as long as it is still there. When the app marks another choice `selected` than it did before (`${html.flag("selected", ..)}`), that one is chosen. Where the chosen one has gone, the list is as on a first visit. Nothing is sent to the app then: it hears of what a visitor chooses, by `@change`, and not of this.
+- **Some HTML stays out** of these three, and the server's output and the browser's console say so: what has a `<script>`, `<style>`, `<iframe>`, `<noscript>`, `<animate>` or `<set>` in it (or `<noembed>`, `<noframes>`, `<xmp>`, `<plaintext>`), a `<![CDATA[`, or a `<title>` or `<textarea>` that holds more than text. [Blood's `html` package](https://github.com/anomalyco/blood) takes no HTML there at all, as HTML written for the rest of the page can be read another way in them: a text could become markup, or a link get an address that runs a script. Vein lets in only what reads the same. Write such a part into the template of the drawing itself, where `html` checks it.
+- A `<title>` on a shape, its tooltip, takes a text.
+
+A `<script>`, `<style>`, `<textarea>`, `<title>` and `<template>` take no HTML from a hole: `vein` stops the build and says what to write instead. It does so where the sources say for certain that a hole is HTML.
 
 ### Forms without scripts
 
@@ -129,6 +139,7 @@ Some rows go the old way, as HTML that is parsed and compared with what is on th
   - a `textarea`, `select`, `pre`, `details`, `dialog`, `iframe`, `script`, `style`, `template`, `noscript`, `contenteditable` or custom element;
   - a comment, as raw HTML may bring, a `title` element, or a tag written in capitals;
   - a value in an attribute without quotes (`data-n=${n}`);
+  - an `<animate>` or a `<set>`;
   - a value in a `svg` or `math` element's attribute that isn't a plain one, or an `html.Attr` or HTML from a hole inside one;
   - text written straight into a table or a table row, outside its cells.
 - **Always:** a row whose HTML isn't all from `vein` templates in a way that repeats, such as `html"..."` or `html.Html.concat` with something of the row's own in it.

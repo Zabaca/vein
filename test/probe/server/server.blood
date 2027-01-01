@@ -110,7 +110,7 @@ layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
         let m = probe.Model { page: page.clone() }
         match page {
             probe.Page.X => { visit.watch("x"); m.said = Store.said() }
-            probe.Page.Parts => { visit.watch("x"); m.said = Store.said() }
+            probe.Page.Parts | probe.Page.Choices => { visit.watch("x"); m.said = Store.said() }
             probe.Page.Y => { visit.watch("y"); m.said = Store.said() }
             probe.Page.Me => {
                 let who = visitor(visit)
