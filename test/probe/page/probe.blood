@@ -39,7 +39,8 @@ pub enum Page {
     Faulty
     /// White space with a line break, from holes: see `expected.mjs`.
     Lines
-    /// A list with an "Older" button above its rows, by its path: `/older/{where the button is}/{box or wall}`.
+    /// A list with an "Older" button above its rows, by its path: `/older/{where the button is}/{box or wall}`, with
+    /// what else stands around the rows in between (see `older`).
     Older(str)
     /// Drop-down lists and drawings filled from lists: see `choices.mjs`.
     Choices
@@ -531,13 +532,16 @@ fn choices(m: Model, mut page: vein.Page) -> html.Html {
 
 /// A list of rows under a button for older ones, which is in a keyed element of its own (`keyed`, or `tall`, which fills
 /// the list), in a plain one (`plain`) or in the first row (`first`). The box scrolls itself, or else the window does.
-fn older(path: str, above: u64) -> html.Html {
+/// Between the button and the rows, or with `/below` under the rows, stands nothing, a `/hidden` line, a `/shown` one
+/// or `/two` of them, with `/keys` or without. With `/bottom` the list is one kept at its bottom, and with `/newer` a
+/// second button adds rows under the ones there are.
+fn older(path: str, above: u64, below: u64) -> html.Html {
     let button = vein"""
         <button @click=${Msg.Above}>Older</button>
         """
     let first = path.contains("/first/")
     let rows: Vec<html.Html> = []
-    for i in (100 - above)..130 {
+    for i in (100 - above)..(130 + below) {
         let own = if first && i == 100 - above { button.clone() } else { html.Html.empty() }
         rows.push(vein"""
             <li ${vein.key("a$i")} style="height:40px">$own a ${"${i}"}</li>
@@ -558,13 +562,44 @@ fn older(path: str, above: u64) -> html.Html {
         <li ${vein.key("older")} style="height:40px">$button</li>
         """
     }
+    let keys = path.contains("/keys")
+    let around: Vec<html.Html> = []
+    if path.contains("/hidden") || path.contains("/shown") || path.contains("/two") {
+        around.push(stood("end", "That is all", path.contains("/hidden"), keys))
+    }
+    if path.contains("/two") { around.push(stood("date", "1 January", false, keys)) }
+    let under = path.contains("/below")
+    let between: Vec<html.Html> = []
+    let after: Vec<html.Html> = []
+    for line in around {
+        if under { after.push(line.clone()) } else { between.push(line.clone()) }
+    }
+    let kind = if path.contains("/bottom") { "bottom" } else { "" }
+    let newer = if path.contains("/newer") {
+        vein"""
+        <button @click=${Msg.Below}>Newer</button>
+        """
+    } else { html.Html.empty() }
     if path.ends_with("/wall") {
         vein"""
-        <div><h1>Older</h1><ul id="list" data-v-scroll>$over$rows</ul></div>
+        <div><h1>Older</h1>$newer<ul id="list" data-v-scroll="$kind">$over$between$rows$after</ul></div>
         """
     } else {
         vein"""
-        <div><h1>Older</h1><ul id="list" data-v-scroll style="height:200px;overflow:auto">$over$rows</ul></div>
+        <div><h1>Older</h1>$newer<ul id="list" data-v-scroll="$kind" style="height:200px;overflow:auto">$over$between$rows$after</ul></div>
+        """
+    }
+}
+
+/// A line that stands around the rows and is none of them.
+fn stood(key: str, said: str, hidden: bool, keys: bool) -> html.Html {
+    if keys {
+        vein"""
+        <li ${vein.key(key)} ${html.flag("hidden", hidden)} style="height:40px">$said</li>
+        """
+    } else {
+        vein"""
+        <li ${html.flag("hidden", hidden)} style="height:40px">$said</li>
         """
     }
 }
@@ -721,7 +756,7 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Page.Choices => choices(m, mut page)
             Page.Room(path) => room(m, path, page)
             Page.Find(path) => find(path)
-            Page.Older(path) => older(path, m.above)
+            Page.Older(path) => older(path, m.above, m.below)
             Page.Thing => vein"""
                 <article><h1>Thing</h1></article>
                 """

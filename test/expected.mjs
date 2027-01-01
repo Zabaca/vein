@@ -205,33 +205,63 @@ ok('presses made before the script are done after what it sends at once', given.
 }
 
 // "Older" above the rows of a list: the row in sight stays
+// Presses `button` with the list scrolled to `at`, and says how far the row that ends with `row` was from the top of
+// what scrolls, before and after `came` is there.
+async function pressed(path, { button = 'Older', row = 'a 100', came = 'a 97', at }) {
+  p = await open(path)
+  const boxed = path.endsWith('/box')
+  const top = () =>
+    p.evaluate(
+      ([row, boxed]) => {
+        const list = document.getElementById('list'),
+          el = [...list.children].find(r => r.textContent.trim().endsWith(row))
+        return el.getBoundingClientRect().top - (boxed ? list.getBoundingClientRect().top : 0)
+      },
+      [row, boxed],
+    )
+  await p.evaluate(
+    ([at, boxed]) => ((boxed ? document.getElementById('list') : document.scrollingElement).scrollTop = at),
+    [at, boxed],
+  )
+  const was = await top()
+  // Pressed where it is: Playwright's own click would first scroll the button into sight.
+  await p.getByRole('button', { name: button }).dispatchEvent('click')
+  await p.locator('#list li', { hasText: came }).waitFor({ state: 'attached' })
+  const moved = [was, await top()]
+  await p.context().close()
+  return moved
+}
+const stays = (what, [was, is]) => ok(what, Math.abs(is - was) < 2, [was, is])
+const height = at => (at ? 'a little below the top' : 'at the top')
 for (const scrolls of ['box', 'wall'])
-  for (const where of ['keyed', 'plain', 'first', 'tall']) {
-    // The tall one fills the list, so that only the button is in sight.
-    for (const at of [0, 30]) {
-      p = await open(`older/${where}/${scrolls}`)
-      const top = () =>
-        p.evaluate(boxed => {
-          const list = document.getElementById('list'),
-            row = [...list.children].find(r => r.textContent.trim().endsWith('a 100'))
-          return row.getBoundingClientRect().top - (boxed ? list.getBoundingClientRect().top : 0)
-        }, scrolls === 'box')
-      await p.evaluate(
-        ([at, boxed]) => ((boxed ? document.getElementById('list') : document.scrollingElement).scrollTop = at),
-        [at, scrolls === 'box'],
+  // The tall one fills the list, so that only the button is in sight.
+  for (const where of ['keyed', 'plain', 'first', 'tall'])
+    for (const at of [0, 30])
+      stays(
+        `older rows from a button (${where}, ${scrolls}, ${height(at)}) leave the row where it was`,
+        await pressed(`older/${where}/${scrolls}`, { at }),
       )
-      const was = await top()
-      // Pressed where it is: Playwright's own click would first scroll the button into sight.
-      await p.getByRole('button', { name: 'Older' }).dispatchEvent('click')
-      await p.locator('#list li', { hasText: 'a 97' }).waitFor({ state: 'attached' })
-      const is = await top()
-      ok(
-        `older rows from a button (${where}, ${scrolls}, ${at ? 'a little below the top' : 'at the top'}) leave the row where it was`,
-        Math.abs(is - was) < 2,
-        [was, is],
-      )
-    }
-  }
+// With more than the button around the rows, in both kinds of list.
+for (const line of ['hidden', 'shown', 'two'])
+  for (const keys of ['keys', 'bare'])
+    for (const side of ['between', 'below'])
+      for (const kind of ['top', 'bottom'])
+        for (const [where, scrolls, at] of [
+          ['keyed', 'box', 0],
+          ['keyed', 'wall', 30],
+          ['tall', 'box', 0],
+        ])
+          stays(
+            `older rows leave the row where it was with ${line} ${side}, ${keys} (${where}, ${kind}, ${scrolls}, ${height(at)})`,
+            await pressed(`older/${where}/${line}/${keys}/${side}/${kind}/${scrolls}`, { at }),
+          )
+// Rows that come under the ones there are take a line below them along, which does not hold the place.
+for (const scrolls of ['box', 'wall'])
+  for (const keys of ['keys', 'bare'])
+    stays(
+      `newer rows leave the row where it was with two lines below, ${keys} (${scrolls})`,
+      await pressed(`older/keyed/two/${keys}/below/newer/${scrolls}`, { button: 'Newer', row: 'a 128', came: 'a 132', at: 1e6 }),
+    )
 
 // while the next page loads
 p = await open('')

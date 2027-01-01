@@ -359,7 +359,7 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   }
 
   // What is on the page now, list by list: the rows a note from the app can stand for.
-  const rows = new Map()
+  const drawn_lists = new Map()
   // Components: each `vein-c` is patched apart from the page. `given` has what each was last drawn from.
   let given = new WeakMap()
   function parts() {
@@ -422,7 +422,7 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
     const typed = [...holds.keys()].map(el => [el, el.value, el.selectionStart, el.selectionEnd])
     fresh = null
     swapped = null
-    lists = rows
+    lists = drawn_lists
     lost = false
     rendering = true
     try {
@@ -496,7 +496,8 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   }
   // A list with `data-v-scroll` keeps the row that is at its top where it is, though rows come above it; with
   // `data-v-scroll="bottom"`, one that is at its bottom stays there. It scrolls itself, or whatever around it does.
-  // What is noted of each: the first rows in sight, each with where it stood, the one before it and its key.
+  // Rows from `page.each` are known, and the first in sight holds the place. Others can't be told from what stands around
+  // them before new ones come: the first twenty from the top of what is in sight are noted, with what was above each.
   const scroller = el => {
     for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement)
       if (/auto|scroll/.test(getComputedStyle(n).overflowY)) return n
@@ -510,25 +511,21 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
       const s = scroller(el),
         top = topOf(s),
         end = el.getAttribute('data-v-scroll') === 'bottom' && s.scrollHeight - s.scrollTop - s.clientHeight < 2,
-        // Where rows have keys, what else is in the list is no row, such as a button for older ones.
+        all_in = [...el.children],
+        // Where rows have keys, what else is in the list is no row.
         keyed = el.querySelector(':scope > [data-v-key]'),
+        known = new Set([...drawn_lists.values()].filter(l => l[0]?.parentNode === el).flat()),
         rows = []
-      let button = false // one without a key was pressed, and is in sight
-      for (const row of end && !all ? [] : el.children) {
-        const box = row.getBoundingClientRect(),
-          below = box.top >= top + s.clientHeight
-        if (keyed && !row.hasAttribute('data-v-key')) {
-          if (under.has(row) && !below && box.bottom > top) button = true
-          continue
-        }
-        // Where all that is in sight was pressed, as a button that fills the list, the first row below it is noted too.
-        if (below && !((button || rows.length) && rows.every(([r]) => under.has(r)))) break
-        if (below || box.bottom > top) {
-          rows.push([row, box.top - top, row.previousElementSibling, row.getAttribute('data-v-key'), row.nextElementSibling])
-          if (below || rows.length === 20) break
-        }
+      for (const [i, row] of end && !all ? [] : all_in.entries()) {
+        if (known.size ? !known.has(row) : keyed && !row.hasAttribute('data-v-key')) continue
+        const box = row.getBoundingClientRect()
+        if (!box.height || box.bottom <= top) continue
+        // One below what is in sight was not seen: its key says nothing about a list being the same.
+        const key = box.top < top + s.clientHeight ? row.getAttribute('data-v-key') : null
+        rows.push([row, box.top - top, row.previousElementSibling, key, 2 * i <= all_in.length])
+        if (rows.length === 20) break
       }
-      return { el, end, rows, atTop: s.scrollTop <= 0 }
+      return { el, end, rows, known: known.size > 0, had: new WeakSet(all_in), atTop: s.scrollTop <= 0 }
     })
   }
   function keep_places(places) {
@@ -541,17 +538,12 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
       if (was?.end || (!placed.has(el) && el.getAttribute('data-v-scroll') === 'bottom')) s.scrollTop = s.scrollHeight
       else {
         const left = was?.rows.filter(([row]) => el.contains(row)) ?? []
-        let kept = left[0]
-        // What was pressed, first in the list and with other rows now right below it, holds a button above the rows: it
-        // is no place to keep. A row with such a button in it gets the new ones above itself, and stays the place.
-        if (
-          kept &&
-          under.has(kept[0]) &&
-          kept[0] === el.querySelector(':scope > [data-v-key]') &&
-          kept[0].previousElementSibling === kept[2] &&
-          kept[0].nextElementSibling !== kept[4]
-        )
-          kept = left.find(([row]) => !under.has(row))
+        // Older rows come right above a row that stood in the list's upper half; what stands above them all gets nothing
+        // new above it, and what stands below them is in the lower half. Where nothing new came, a row that has other
+        // things above it than before will do, as when rows above it have gone, and else the first one in sight.
+        const first = moved => left.find(([row, , before, , upper]) => upper && moved(row.previousElementSibling, before))
+        const kept =
+          (was?.known ? null : (first(above => above && !was.had.has(above)) ?? first((above, before) => above !== before))) ?? left[0]
         // At the very top, only what came above the row in the list moves it: what else comes is there to be seen.
         if (kept && (!was.atTop || kept[0].previousElementSibling !== kept[2]))
           s.scrollTop += kept[0].getBoundingClientRect().top - topOf(s) - kept[1]
@@ -573,8 +565,7 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   // What is open over the page, the newest last: elements with `@dismiss` or `aria-modal="true"`. Each has where the
   // focus was when it came, and behind that where it was for what had brought that, to go back to.
   let layers = [],
-    pressed = null, // the last thing clicked: some browsers don't give a button the focus
-    under = new WeakSet() // it and all it was in then
+    pressed = null // the last thing clicked: some browsers don't give a button the focus
   function settle_layers(before) {
     const now = [...root.querySelectorAll(`[data-v-dismiss], ${MODAL}`)],
       gone = layers.filter(l => !now.includes(l.el)).reverse()
@@ -1462,7 +1453,6 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
     'click',
     ev => {
       pressed = ev.target.closest?.('button, a[href], input, select, textarea, summary, [tabindex]') ?? pressed
-      under = new WeakSet(ev.composedPath())
       outside = []
       for (const { el } of layers.toReversed()) {
         const inside = ev.composedPath().includes(el) || (ev.detail && down.includes(el))
