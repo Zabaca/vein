@@ -5,6 +5,7 @@ import { basename, join, relative, resolve } from 'path'
 import { parseArgs } from 'util'
 import { findApp, needs, own, packages, samePin, Stop } from './app.mjs'
 import { halves, native, root, wasm } from './blood.mjs'
+import { compress, uncompress } from './compress.mjs'
 import { dev } from './dev.mjs'
 import { refusal, whichHole } from './templates.mjs'
 import { runTests } from './tests.mjs'
@@ -95,6 +96,7 @@ async function build({ app, page, server, web }, into = 'dist') {
     throw new Stop(whichHole(wrong.join('\n\n'), app) || 'The build failed without saying why.')
   }
   mkdirSync(files, { recursive: true })
+  uncompress(files)
   // Vein's own files go in after the app's, so that theirs are the ones of this version.
   if (web) cpSync(web, files, { recursive: true })
   cpSync(join(root, 'web'), files, { recursive: true })
@@ -102,6 +104,7 @@ async function build({ app, page, server, web }, into = 'dist') {
   renameSync(join(fresh, `${page}.wasm`), join(files, `${page}.wasm`))
   if (server) renameSync(join(fresh, server), join(dist, server))
   rmSync(fresh, { recursive: true, force: true })
+  await compress(files)
 }
 
 /** Says in one line what to get when there is no browser to test in, before anything is built. */

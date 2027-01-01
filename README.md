@@ -513,7 +513,7 @@ Then open http://127.0.0.1:3000. You have a page in `app/`, its server in `serve
 | Command | What it does |
 |---|---|
 | `bun run dev` (`vein dev`) | Runs the app and rebuilds it as you edit. `--port` and `--db` change the port (3000) and the database file (`dev.db`) |
-| `bun run build` (`vein build`) | Writes the server, the page's WebAssembly and the browser's files into `dist/`, then prints how to run it |
+| `bun run build` (`vein build`) | Writes the server, the page's WebAssembly and the browser's files into `dist/`, then prints how to run it. It also makes Brotli and gzip copies of those files, which the server sends to browsers that take them |
 | `bun run test` (`vein test`) | Builds the app into `test-out/` and runs the browser tests in `test/`. `--only "<words>"` picks tests by name. [See below](#test-it) |
 
 Dev mode shows a change when you save the file: styles in place, code after a build that takes a few seconds. A mistake appears at the bottom of the page while the last working version keeps running.

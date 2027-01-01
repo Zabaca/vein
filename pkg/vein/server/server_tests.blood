@@ -38,6 +38,11 @@ test "only this machine and the named sites are reached" {
     }
 }
 
+test "an encoding is taken when named or stood for, and not refused" {
+    for yes in ["br", "gzip, deflate, br, zstd", "BR;q=0.5", "*", "gzip;q=0, br", "br ; q=1"] { assert takes(yes, "br") }
+    for no in ["", "gzip", "zstd, deflate", "br;q=0", "br; q=0.000, *", "*;q=0", "brotli"] { assert !takes(no, "br") }
+}
+
 /// The least an app can write. `/broken` fails to load and every other address but `/` has no page.
 layer Tiny: Backend {
     fn page(mut visit: vein.Visit) -> Option<Drawn> fails { vein.Failed } {

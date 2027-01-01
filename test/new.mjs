@@ -103,6 +103,21 @@ try {
   )
   await p.screenshot({ path: join(out, 'new-built.png') })
 
+  // What a first visit downloads, in bytes of body: asked for compressed, and not.
+  const load = async accept => {
+    const sizes = {}
+    for (const path of ['', '_vein/files/app.css', '_vein/files/start.js', '_vein/files/bridge.js', '_vein/files/app.wasm']) {
+      const r = await fetch(`http://127.0.0.1:${PORT}/${path}`, { headers: { 'accept-encoding': accept }, decompress: false })
+      sizes[path || 'page'] = (await r.arrayBuffer()).byteLength
+    }
+    return { ...sizes, all: Object.values(sizes).reduce((a, n) => a + n) }
+  }
+  const plain = await load('identity'),
+    br = await load('gzip, deflate, br'),
+    gzip = await load('gzip')
+  console.log('     first load, in bytes:', JSON.stringify({ plain, br, gzip }))
+  ok('vein build: a first visit is sent compressed, less than a third of the size', br.all < plain.all / 3, br)
+
   for (const turn of ['as made', 'a second time']) {
     const r = await run(['bun', 'run', 'test'], app)
     ok(`vein test: the app’s own browser test passes ${turn}`, r.code === 0 && /\b1 pass\b/.test(r.text), r.text)

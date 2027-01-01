@@ -3,6 +3,7 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { availableParallelism } from 'os'
 import { join } from 'path'
 import { root } from '../tools/blood.mjs'
+import { compress } from '../tools/compress.mjs'
 import { build } from './build.mjs'
 import { limited, out } from './lib.mjs'
 
@@ -34,6 +35,8 @@ cpSync(files, still, { recursive: true })
 const start = readFileSync(join(files, 'start.js'), 'utf8')
 if (!start.includes(", live: '/_vein/live'")) throw Error('start.js has changed')
 writeFileSync(join(still, 'start.js'), start.replace(", live: '/_vein/live'", ''))
+// As `vein build` leaves them, so that the browsers of these checks get what visitors do.
+for (const d of [files, still, join(probe, 'files')]) await compress(d)
 
 async function check(...args) {
   // One that hangs says how far it came. Those of dev mode and a new app get longer: they build for themselves.
@@ -53,6 +56,7 @@ const together = [
   ['pages.mjs'],
   ['live.mjs'],
   ['files.mjs'],
+  ['compressed.mjs'],
   ['counter.mjs'],
   ['rows.mjs'],
   ['sockets.mjs'],

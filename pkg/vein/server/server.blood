@@ -702,8 +702,43 @@ fn answer(files: str, sites: Vec<str>, sockets: bool, link: Option<Link>, conn: 
         5 => offer(req, origin)
         6 => piece(req)
         7 => give_up(req)
-        _ => http.serve_file(std.path.OsPath.from_str(files), req.param(0) ?? "", req)
+        _ => file(files, req)
     })
+}
+
+/// One of the app's files, or vein's own. `vein build` puts compressed copies of them in `_br` and `_gz` beside them
+/// (`tools/compress.mjs`), so nothing is compressed here.
+fn file(files: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let name = req.param(0) ?? ""
+    let accepted = req.header("accept-encoding") ?? ""
+    for (kind, folder) in [("br", "_br"), ("gzip", "_gz")] {
+        if !takes(accepted, kind) { continue }
+        let r = file_in("$files/$folder", name, req)
+        // This file has no such copy.
+        if r.status == 404 { continue }
+        let out = (move r).with_header("vary", "accept-encoding")
+        // A 304 has no body, and an error's is plain.
+        return if out.status == 200 || out.status == 206 { (move out).with_header("content-encoding", kind) } else { move out }
+    }
+    file_in(files, name, req).with_header("vary", "accept-encoding")
+}
+
+/// The names don't say which build a file is from, so a browser asks for each every time, and `serve_file` answers
+/// with no body when it has the one that is there, which it tells by size and time.
+fn file_in(folder: str, name: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    http.serve_file(std.path.OsPath.from_str(folder), name, req, http.FileOptions { cache_control: .Some("no-cache") })
+}
+
+/// Whether this `Accept-Encoding` takes `kind`: it is named, or else `*` stands for it, and not with `q=0`.
+fn takes(accepted: str, kind: str) -> bool {
+    let others = false
+    for part in std.text.split(accepted.lower(), ",") {
+        let (name, q) = if cut(part, ";") is .Some(p) { (p.0.trim(), p.1.trim()) } else { (part.trim(), "") }
+        let refused = (q == "q=0" || q == "q=0." || q == "q=0.0" || q == "q=0.00" || q == "q=0.000")
+        if name == kind { return !refused }
+        if name == "*" { others = !refused }
+    }
+    others
 }
 
 /// Serves the app until it is stopped. The program runs twice: see `supervise.blood`.
