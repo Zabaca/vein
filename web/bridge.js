@@ -418,6 +418,8 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
     const up = []
     for (let n = focused; n && n !== root && root.contains(n); n = n.parentElement) up.push(n.parentElement)
     const places = note_places()
+    // What is drawn meanwhile leaves what is being typed for the next page.
+    const typed = [...holds.keys()].map(el => [el, el.value, el.selectionStart, el.selectionEnd])
     fresh = null
     swapped = null
     lists = rows
@@ -431,6 +433,11 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
         if (lost && drawing(run(HTML, 'whole'))) children(root, tpl.content)
       }
       parts()
+      for (const [el, value, from, to] of typed)
+        if (el.isConnected && el.value !== value) {
+          el.value = value
+          if (from !== null) el.setSelectionRange(from, to)
+        }
       local_times()
       commit()
     } finally {
@@ -621,7 +628,8 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   }
   // Where the app's own code sends the visitor. Saves under way come first, as for a link.
   function go_to(to) {
-    if (server) visit(to)
+    // With `typing_in`, it is typing in that field that goes there: it stays the visitor's to type in.
+    if (server) visit(to, undefined, 0, typing_in)
     else location.assign(to)
   }
   // A component's call goes at once, so that it waits for no other, only for the saves that were made before it.
@@ -993,9 +1001,261 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   }
 
   function stay() {
+    own = null
+    give_focus_back()
     leaving = false
+    give_back()
     going()
     if (behind) follow()
+  }
+
+  // What is typed while the next page is on its way is for that page. The field it is typed in is emptied for it and
+  // shows it, with all that a browser does in a field, input methods too; the app of the page left hears none of it.
+  // `carry` then writes it into the field that takes its place.
+  const WRITTEN = [
+    'textarea',
+    'input:not([type])',
+    ...['text', 'search', 'email', 'url', 'tel', 'number', 'password'].map(t => `input[type="${t}"]`),
+  ].join()
+  // One the app has locked, as by `page.going`, takes nothing, and nothing is taken for it.
+  const writable = el => !!el?.matches?.(WRITTEN) && root.contains(el) && !el.readOnly && !el.matches(':disabled') && !el.closest('[inert]')
+  let holds = new Map(), // by the field typed in: what it had, and what has been typed since
+    latest = null, // the one typed in last
+    own = null, // the field whose own typing asked for the page: it goes on as ever
+    lent = null, // the field that had the focus when a link was pressed, or the browser's back button
+    composing = null, // the field an input method is putting a word together in
+    composed = []
+  // What was typed for a page that turned out to have no field for it, by the address of the page it was typed on.
+  const left = new Map()
+
+  const words = label =>
+    [...label.childNodes]
+      .filter(n => !n.matches?.('input, textarea, select'))
+      .map(n => n.textContent)
+      .join('')
+      .trim()
+  const row_of = el => el.parentElement.closest('[data-v-key]')?.getAttribute('data-v-key') ?? null
+  // What a field is told by: its key, its name, and what it is called.
+  const marks = el => ({
+    key: el.getAttribute('data-v-key'),
+    name: el.getAttribute('name'),
+    label:
+      el.getAttribute('aria-label') ||
+      [...(el.labels ?? [])].map(words).join(' ') ||
+      el
+        .getAttribute('aria-labelledby')
+        ?.split(/\s+/)
+        .map(id => document.getElementById(id)?.textContent ?? '')
+        .join(' ') ||
+      el.getAttribute('placeholder'),
+  })
+  const fields = (by, mark) =>
+    [...root.querySelectorAll(WRITTEN)].filter(f => writable(f) && (f.checkVisibility?.() ?? true) && marks(f)[by] === mark)
+  // Where a field stands, to find the one that stands there on another page.
+  function spot(el) {
+    const s = { el, ...marks(el), row: row_of(el), nth: {} }
+    for (const by of ['key', 'name', 'label'])
+      if (s[by]) {
+        const all = fields(by, s[by])
+        s.nth[by] = [all.indexOf(el), all.length]
+      }
+    return s
+  }
+  // The field in that place now: by its key, or else its name, or else its label. Of several, the one in the same row,
+  // or else the one as far down, where there are as many as there were. None where that doesn't tell.
+  function found(s) {
+    for (const by of ['key', 'name', 'label']) {
+      const all = s[by] ? fields(by, s[by]) : []
+      if (!all.length) continue
+      const in_row = all.filter(f => row_of(f) === s.row)
+      if (in_row.length === 1 || all.length === 1) return in_row[0] ?? all[0]
+      return all.length === s.nth[by][1] ? all[s.nth[by][0]] : null
+    }
+    // One that is told by nothing is the same only if it is the very element.
+    return !s.key && !s.name && !s.label && writable(s.el) ? s.el : null
+  }
+  const caret_to = (el, at) => {
+    // Some kinds of field, such as one for a number, have no cursor to set.
+    if (el.selectionStart !== null) el.setSelectionRange(at, at)
+  }
+  const joined = (el, parts) => parts.filter(Boolean).join(el.nodeName === 'TEXTAREA' ? '\n' : ' ')
+  // Tells the app what a field holds now, as typing there would.
+  function tell_of(el) {
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    if (el.closest('[data-v-change]')) el.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  function write(el, text) {
+    if (!text) return
+    // A field of one line would drop the line breaks, and run the words together.
+    el.value += el.nodeName === 'TEXTAREA' ? text : text.replaceAll('\n', ' ')
+    caret_to(el, el.value.length)
+    tell_of(el)
+  }
+  // The keys that are the link's and not the field's, until something is typed.
+  const LINKS = ['Tab', 'Escape', 'Enter', ' ', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
+  function give_focus_back() {
+    const was = lent
+    if (was?.link?.isConnected && document.activeElement === was.el) was.link.focus({ preventScroll: true })
+    lent = null
+  }
+  // An event on a field while a page is on its way. Answers whether it is dealt with here.
+  function for_next(ev, el) {
+    const { type, key } = ev
+    let h = holds.get(el)
+    if (!h) {
+      if (lent?.el === el) {
+        if (type === 'keydown' && LINKS.includes(key)) {
+          const { link } = lent
+          give_focus_back()
+          // The app hears it from the link, never from the field: Enter would send what stood there unsent.
+          if (!link) return false
+          ev.stopPropagation()
+          if (!link.dispatchEvent(new KeyboardEvent('keydown', ev))) ev.preventDefault()
+          return true
+        }
+        // It was blurred when the link was pressed, which the app has heard.
+        if (type === 'focusout' && lent.link) {
+          ev.stopPropagation()
+          return true
+        }
+      }
+      // It may be typed in: let it have the focus.
+      if (type === 'pointerdown' || type === 'click') {
+        ev.stopPropagation()
+        return true
+      }
+      const letter =
+        type === 'keydown'
+          ? ev.keyCode === 229 || (key.length === 1 && (!(ev.ctrlKey || ev.metaKey) || ev.getModifierState('AltGraph')))
+          : type === 'compositionstart' || (type === 'beforeinput' && /^insert(?!LineBreak|Paragraph)/.test(ev.inputType))
+      if (!letter) return false
+      h = { ...spot(el), draft: el.value, from: el.selectionStart ?? el.value.length, to: el.selectionEnd ?? el.value.length, sends: [], text: '' }
+      holds.set(el, h)
+      el.value = ''
+      lent = null
+    }
+    latest = h
+    if (type === 'keydown') {
+      if (ev.isComposing || ev.keyCode === 229) ev.stopPropagation()
+      else if (key === 'Escape') return false
+      // Shortcuts, and the keys that move about, do what they did.
+      else if (key !== 'Enter' && (ev.ctrlKey || ev.metaKey || ev.altKey || MOVES.includes(key))) return true
+      else {
+        // Enter is kept for the next page's field, which sends what this one holds now. Where Enter makes a new line,
+        // it does.
+        if (key === 'Enter' && !ev.shiftKey && (el.nodeName === 'INPUT' || el.closest('[data-v-keydown\\.enter]'))) {
+          ev.preventDefault()
+          // With Ctrl or the like it is no plain Enter, and what it means is not known here.
+          if (!(ev.ctrlKey || ev.metaKey || ev.altKey) && el.value) {
+            h.sends.push(el.value)
+            el.value = h.text = ''
+          }
+        }
+        ev.stopPropagation()
+      }
+      return true
+    }
+    if (type !== 'beforeinput') h.text = el.value
+    ev.stopPropagation()
+    return true
+  }
+  // Takes what is held, each with what its field has now.
+  function take_holds() {
+    const all = [...holds].map(([el, h]) => {
+      if (el.isConnected) h = Object.assign(h, { text: el.value, caret: el.selectionStart })
+      return h
+    })
+    holds = new Map()
+    return all
+  }
+  // The page stays: what was typed for the next one stays in its field here, unsent.
+  function give_back() {
+    for (const h of take_holds()) {
+      const { el, draft } = h,
+        text = joined(el, [...h.sends, h.text])
+      el.value = text ? draft.slice(0, h.from) + text + draft.slice(h.to) : draft
+      caret_to(el, text ? h.from + text.length : h.from)
+      if (el.value !== draft) tell_of(el)
+    }
+  }
+  // Before the next page is drawn over this one: takes what is to be carried to it. The fields typed in are left empty,
+  // so that they show what the next page draws in them.
+  function leave() {
+    const typed = take_holds()
+    for (const { el } of typed) el.value = ''
+    const stays = lent && writable(lent.el) ? spot(lent.el) : null
+    give_focus_back()
+    const el = own?.el,
+      live = el && writable(el) ? { ...spot(el), asked: own.asked, value: el.value, caret: el.selectionStart, focused: el === document.activeElement } : null
+    own = null
+    return { typed, stays, live }
+  }
+  // Writes what was typed on the way into the page that has come, drawn from `from`. Answers whether a field has the
+  // focus for it. `taken`: one with `autofocus` has it.
+  function carry({ typed, stays, live }, from, taken) {
+    let placed = false
+    const keep = (address, s) => left.set(address, [...(left.get(address) ?? []), s])
+    const waiting_here = left.get(here) ?? []
+    left.delete(here)
+    for (const s of waiting_here) {
+      const el = found(s)
+      if (el) write(el, s.text)
+      else keep(here, s)
+    }
+    const typing = live && found(live)
+    if (typing) {
+      // The field is the visitor's: it keeps what they have typed, whatever the page was drawn with.
+      if (typing.value !== live.value) typing.value = live.value
+      if (live.focused) {
+        typing.focus({ preventScroll: true })
+        caret_to(typing, live.caret ?? typing.value.length)
+        placed = true
+      }
+      // Typed since the page was asked for, and not asked for itself.
+      if (live.value !== live.asked) tell_of(typing)
+    }
+    for (const h of typed) {
+      let el = found(h)
+      if (!el) {
+        const text = joined(h.el, [...h.sends, h.text])
+        if (text) keep(from, { ...h, text })
+        continue
+      }
+      if (h === latest) {
+        el.focus({ preventScroll: true })
+        placed = true
+      }
+      // One that holds something already is not sent: the visitor has not seen what would go with it.
+      const sends = el.value ? [] : [...h.sends]
+      let rest = el.value ? joined(el, [...h.sends, h.text]) : h.text
+      // Each Enter, as the field takes it.
+      while (sends.length && !leaving) {
+        const how = el.closest('[data-v-keydown\\.enter]') ? 'key' : el.form?.closest('[data-v-submit]') ? 'form' : null
+        if (!how) break
+        write(el, sends.shift())
+        if (how === 'key') el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+        else el.form.requestSubmit()
+        el = found(h) ?? el
+        if (h === latest) el.focus({ preventScroll: true })
+      }
+      rest = joined(el, [...sends, rest])
+      // One that went elsewhere on being sent: the rest waits for the visitor here.
+      if (leaving) {
+        if (rest) keep(here, { ...h, text: rest })
+        continue
+      }
+      write(el, rest)
+      if (rest === h.text && h.caret !== null && h.caret < rest.length) caret_to(el, el.value.length - rest.length + h.caret)
+    }
+    latest = null
+    // In a field when the link was pressed, and nothing typed yet: still in that field, for what comes.
+    const still = !placed && !taken && stays && found(stays)
+    if (still) {
+      still.focus({ preventScroll: true })
+      caret_to(still, still.value.length)
+      placed = true
+    }
+    return placed
   }
 
   // Goes to another page of the app: fetches only its data and draws it here. Anything unsaved is saved
@@ -1003,19 +1263,33 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
   // The last page asked for wins.
   const address = () => location.pathname + location.search
   let here = address(),
+    wanted = here, // the page asked for last
     asked = 0
   // Tells the app which page is on its way, or that none is.
   function going(path = '') {
     run(GOING, path)
     render()
   }
-  async function visit(href, y, hops = 0) {
+  // With `by`, typing in that field asked for it.
+  async function visit(href, y, hops = 0, by = null) {
     // A page that has stopped can draw no other: the browser loads it.
     if (stopped || new URL(href, location.href).origin !== location.origin) return location.assign(href)
     const mine = ++asked
     const url = new URL(href, location.href),
       path = url.pathname + url.search
     let d = null
+    // What was sent on the way to one page is not sent to another: it stays in its field, to be seen and sent.
+    if (leaving && !hops && path !== wanted)
+      for (const [el, h] of holds)
+        if (h.sends.length) {
+          el.value = h.text = [...h.sends, el.value].join(el.nodeName === 'TEXTAREA' ? '\n' : ' ')
+          h.sends = []
+        }
+    wanted = path
+    own = by && { el: by, asked: by.value }
+    // A link pressed says which field the focus was in itself.
+    if (!by && !lent && matchMedia('(hover: hover)').matches && writable(document.activeElement))
+      lent = { el: document.activeElement, link: null }
     leaving = true
     off = false
     going(path)
@@ -1033,9 +1307,19 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
         there = await answers()
         if (mine !== asked) return
       }
+      // A word an input method is putting together is finished first: drawing now would break it up.
+      while (composing?.isConnected && (holds.has(composing) || composing === own?.el)) {
+        await new Promise(go => composed.push(go))
+        if (mine !== asked) return
+      }
     } while (posting)
-    if (d?.to && hops < 10) return visit(d.to, y, hops + 1)
+    if (d?.to && hops < 10) return visit(d.to, y, hops + 1, by)
     if (d?.kept == null) {
+      // A page that didn't load, with something typed for it: this one stays, with the text.
+      if (holds.size && (!d || d.refused || d.gone)) {
+        if (y !== undefined) history.pushState(null, '', here)
+        return stay()
+      }
       // No such page, or no server: let the browser show it. This page stays when that turns out to be a download.
       location.assign(href)
       off = true
@@ -1046,12 +1330,14 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
       history.replaceState({ y: scrollY }, '')
       history.pushState(null, '', href)
     }
+    const from = here
     here = address()
+    const carried = leave()
+    leaving = false
     // As the reader has it now, before the next page is drawn.
     const before = y === undefined ? note_places(true) : []
     problem = undefined
     turn++
-    leaving = false
     files.clear()
     // Components start afresh on another page.
     run(KEEP, '[]')
@@ -1076,23 +1362,37 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
       placed = new WeakSet(stayed.map(p => p.el))
       keep_places(stayed)
     }
+    const in_field = carry(carried, from, taken)
     // The title takes the focus, so that a screen reader says where this is, unless the page has a field for it. On a
     // touch screen that field would bring up the keyboard over a page nobody has read yet.
     const h = root.querySelector('h1')
-    if (h && !(taken && matchMedia('(hover: hover)').matches)) {
+    if (h && !in_field && !(taken && matchMedia('(hover: hover)').matches)) {
       h.tabIndex = -1
       h.focus({ preventScroll: true, focusVisible: false })
     }
   }
-  // While the next page is on its way, this one takes no typing and no clicks: they would be lost with it. Links
-  // still work, as the last page asked for wins.
+  // While the next page is on its way, this one takes no clicks: they would be lost with it. Links still work, as the
+  // last page asked for wins. What is typed in a field is held for the next page: see `for_next`.
   const CONTROLS = 'input, textarea, select, button, label, summary, [contenteditable], [data-v-click], [data-v-reorder]'
   const MOVES = ['Tab', 'PageUp', 'PageDown', 'Home', 'End']
-  for (const type of ['click', 'beforeinput', 'keydown', 'submit', 'pointerdown'])
+  root.addEventListener('compositionstart', ev => (composing = ev.target), true)
+  root.addEventListener(
+    'compositionend',
+    () => {
+      composing = null
+      // A task later, once the word is in the field.
+      for (const go of composed.splice(0)) setTimeout(go)
+    },
+    true,
+  )
+  for (const type of ['click', 'beforeinput', 'keydown', 'submit', 'pointerdown', 'input', 'change', 'focusout', 'compositionstart'])
     root.addEventListener(
       type,
       ev => {
         if (!leaving || ev.target.closest?.('a[href]')) return
+        if (own && (ev.target === own.el || (type === 'submit' && ev.target.contains(own.el)))) return
+        if (writable(ev.target) && for_next(ev, ev.target)) return
+        if (type === 'input' || type === 'change' || type === 'focusout' || type === 'compositionstart') return
         const control = ev.target.closest?.(CONTROLS)
         if (type === 'keydown' && (ev.ctrlKey || ev.metaKey || ev.altKey || MOVES.includes(ev.key) || !control)) return
         if (type === 'pointerdown' && !control) return
@@ -1101,6 +1401,7 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
       },
       true,
     )
+  let focused_before = null
   if (server) {
     addEventListener('popstate', ev => visit(location.href, ev.state?.y ?? 0))
     root.addEventListener('click', ev => {
@@ -1108,8 +1409,16 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
       if (stopped || !a || ev.defaultPrevented || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return
       if (a.target || a.hasAttribute('download') || a.origin !== location.origin || a.hash) return
       ev.preventDefault()
+      // A link pressed with the mouse or a finger takes the focus out of the field it was in.
+      const field = ev.detail ? focused_before : null
+      lent = null
       visit(a.href)
+      if (!leaving || !field || !writable(field) || !matchMedia('(hover: hover)').matches) return
+      // Back into it, for what is typed at once: an input method works only where there is a field.
+      lent = { el: field, link: a }
+      field.focus({ preventScroll: true })
     })
+    document.addEventListener('pointerdown', () => (focused_before = document.activeElement), true)
   }
 
   for (const type in EVENTS)

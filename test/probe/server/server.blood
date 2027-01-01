@@ -139,6 +139,8 @@ layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
     fn act(mut visit: vein.Visit, msg: str, value: str) fails { vein.Failed, vein.server.Refused } {
         // A save that only goes elsewhere keeps nothing.
         if msg == std.json.encode(probe.Msg.Leave) { return }
+        // What a conversation is sent, `typing.mjs` reads from the request.
+        if msg == std.json.encode(probe.Msg.Say) { return }
         if msg != std.json.encode(probe.Msg.Save) { fail vein.server.Refused {} }
         Store.say("saved")
         visit.changed("x")

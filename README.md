@@ -89,7 +89,7 @@ A form with `@submit` and no `method` or `action` of its own gets `method="post"
 These work by themselves, in every app:
 
 - **The first moment.** A click, Enter or a sent form that comes before the page's script has arrived is held, and done when it has. A form with an `action` of its own goes to the server as it always did. This takes a few lines of script in the page, which `vein.server.app` writes: an app whose `Content-Security-Policy` refuses inline script does without it.
-- **While the next page loads**, the one being left takes no typing and no clicks, which would be lost with it. Links still work.
+- **While the next page loads**, the one being left takes no clicks, which would be lost with it. Links still work, and what is typed goes to the next page: see [Typing while a page loads](#typing-while-a-page-loads).
 - **A server that is away.** A link followed then leaves the page as it is, and goes there once the server is back.
 - **A button that goes away** when clicked is never turned into its neighbour by that click.
 
@@ -414,10 +414,25 @@ layer App(): vein.server.Backend needs { Messages } {
 
 - **A shared layout** is an ordinary function that takes the page's HTML and wraps it.
 - **The document** around every page is `document` in the app's `Backend`. Write one to add an icon, fonts or scripts. A page can also add to its own `<head>`, such as what a shared link shows.
-- **While a page loads**, `page.going` in `draw` holds the address it is for. The todo example shows a bar with it.
+- **While a page loads**, `page.going` in `draw` holds the address it is for. The todo example shows a bar with it. To have a field take nothing meanwhile, make it `readonly` or `disabled` while `page.going` holds one.
+- **What is typed while a page loads** is for that page, and the app of the page left hears none of it. See below.
 - **When there is no page**, or it fails, `problem` in the `Backend` draws what the visitor sees. It can draw it with `vein.server.drawn`, so that it runs in the browser like any page. Such a page is loaded once and stays: one for a missing address turns into the real page if that comes to be, and one for a failure waits for the visitor to load it again.
 
 An app that writes none of these gets plain ones. [`examples/todoserver/server.blood`](examples/todoserver/server.blood) has all of them.
+
+### Typing while a page loads
+
+A visitor who presses a link, or goes back, may type before the next page is there. The field they type in is emptied at the first letter and shows what they type. When the page comes, that is written into the field that stands in the same place: the one with the same key (`vein.key`), or else the same `name`, or else the same label (`aria-label`, `<label>`, `aria-labelledby` or `placeholder`). It gets the focus, and the app hears it as typing. What stood in the old field before is not carried along.
+
+- **Enter**, in a field of one line or one with `@keydown.enter`, is pressed again on the next page, so the message is sent once, from there. A field that holds something already on that page is not sent: the text goes after what is there, for the visitor to see and send.
+- **A second link** before the first page is there: the text goes to the last page asked for, and what Enter was pressed on stays unsent in the field.
+- **A page without such a field** gets none of it. The text stays with the page it was typed on, and is in its field when the visitor goes back there, until they load the site anew.
+- **A page that doesn't load** is not shown by the browser's own error page while there is something typed: the old page stays, with the text after what its field had.
+- **A field in focus when a link is pressed** keeps the focus, where there is a mouse or trackpad, and so does the field that takes its place, instead of the title. On a touch screen the visitor taps the field.
+- **Typing that goes to an address**, as a search box with `ev.visit` in `@input`, is not held: the field stays as it is, each letter reaches the app, the last address wins, and what was typed stays though the page was drawn with less.
+- **An input method's word** that is still being put together is finished before the next page is drawn. This is the one case where a page waits.
+
+A key pressed while no field has the focus, and none had it when the link was pressed, does what it always did.
 
 ## When the app has a mistake
 

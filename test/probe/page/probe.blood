@@ -2,7 +2,7 @@
 namespace probe
 
 @derive(std.Json, vein.Msg, Eq, Show)
-pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, Draft, Add, Count, Tick, Above, Below, Edit, Edited, Fewer, Start, Sent, Go, Press, Bad, BadDraw, @vein.Msg(save: true) Leave, @vein.Msg(save: true) Save }
+pub enum Msg { Carried, Own, Typed, Entered, Note, Keep, Peek, Poke, Crash, Rows, Chose(str), Renew, Swap, Named, Rename, Draft, Add, Count, Tick, Above, Below, Edit, Edited, Fewer, Start, Sent, Go, Press, Bad, BadDraw, Find, @vein.Msg(save: true) Leave, @vein.Msg(save: true) Save, @vein.Msg(save: true) Say }
 
 @derive(std.Json, Eq, Show)
 pub enum Page {
@@ -43,6 +43,10 @@ pub enum Page {
     Older(str)
     /// Drop-down lists and drawings filled from lists: see `choices.mjs`.
     Choices
+    /// A conversation with a box to write in, by its path, and a search box that goes to an address on each letter:
+    /// see `typing.mjs`.
+    Room(str)
+    Find(str)
 }
 
 pub fn route(path: str) -> Option<Page> {
@@ -61,6 +65,8 @@ pub fn route(path: str) -> Option<Page> {
     if path == "/boom" { return .Some(Page.Boom) }
     if path == "/lines" { return .Some(Page.Lines) }
     if path == "/choices" { return .Some(Page.Choices) }
+    if path.starts_with("/room/") { return .Some(Page.Room(path.clone())) }
+    if path == "/find" || path.starts_with("/find/") { return .Some(Page.Find(path.clone())) }
     if path.starts_with("/older/") { return .Some(Page.Older(path.clone())) }
     if path.starts_with("/chat") || path.starts_with("/wall") { return .Some(Page.Chat(path.clone())) }
     .None
@@ -563,6 +569,39 @@ fn older(path: str, above: u64) -> html.Html {
     }
 }
 
+/// `/room/ann` and `/room/ben` have the same box, in elements of other kinds. `/room/lock` locks its box while a page is
+/// on its way, `/room/kept` has something in it already, and `/room/form` has one line in a form instead.
+fn room(m: Model, path: str, page: vein.Page) -> html.Html {
+    let name = path["/room/".len()..path.len()].clone()
+    let sent = std.text.join(m.added, "; ")
+    let draft = if name == "kept" && m.draft.is_empty() && m.added.is_empty() { "Kept " } else { m.draft.clone() }
+    let links = vein"""
+        <p><a href="/room/ann">Ann</a> <a href="/room/ben">Ben</a> <a href="/room/form">Form</a> <a href="/room/kept">Kept</a> <a href="/room/lock">Lock</a> <a href="/plain">Nowhere</a> <a href="/find">Find</a></p>
+        <p id="log">$sent</p>
+        """
+    if name == "form" {
+        vein"""
+        <article><h1>Room $name</h1>$links<form @submit=${Msg.Say}><input name="line" aria-label="Message" value="$draft" @input=${Msg.Draft}></form></article>
+        """
+    } else if name == "ben" {
+        vein"""
+        <section><h1>Room $name</h1>$links<textarea aria-label="Message" @input=${Msg.Draft} @keydown.enter=${Msg.Say}>\n$draft</textarea></section>
+        """
+    } else {
+        let locked = name == "lock" && !(page.going is .None)
+        vein"""
+        <div><h1>Room $name</h1>$links<textarea aria-label="Message" ${html.flag("readonly", locked)} @input=${Msg.Draft} @keydown.enter=${Msg.Say}>\n$draft</textarea></div>
+        """
+    }
+}
+
+fn find(path: str) -> html.Html {
+    let q = if path.len() > "/find/".len() { path["/find/".len()..path.len()].clone() } else { "" }
+    vein"""
+    <div><h1>Find $q</h1><input aria-label="Find" value="$q" @input=${Msg.Find}> <a href="/room/ann">Ann</a></div>
+    """
+}
+
 /// Its links stay in sight however far the window is scrolled.
 fn chat(path: str, above: u64) -> html.Html {
     let wall = path.starts_with("/wall")
@@ -680,6 +719,8 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Page.Faulty => faulty(m)
             Page.Lines => lines(m, mut page)
             Page.Choices => choices(m, mut page)
+            Page.Room(path) => room(m, path, page)
+            Page.Find(path) => find(path)
             Page.Older(path) => older(path, m.above)
             Page.Thing => vein"""
                 <article><h1>Thing</h1></article>
@@ -747,6 +788,11 @@ impl vein.Program<Msg, Api.Reply> for Model {
             Msg.Leave => ev.visit("/x")
             // Only the server keeps something, so what it answers is new to the page.
             Msg.Save => ()
+            Msg.Say => {
+                m.added.push(ev.value.clone())
+                m.draft = ""
+            }
+            Msg.Find => ev.visit("/find/${ev.value}")
             Msg.Rows => m.rows = std.json.decode<Vec<Odd>>(ev.value) catch { _ => return }
         }
     }

@@ -242,8 +242,8 @@ await p.locator('[aria-label=Own]').click()
 await p.keyboard.type('lost?')
 await p.locator('[aria-label=Box]').press('Enter')
 ok(
-  'the page that is being left takes no typing and no keys',
-  (await p.inputValue('[aria-label=Own]')) === '' && (await text(p, 'entered')) === '0',
+  'the app of the page that is being left hears no typing and no keys: what is typed waits for the next one',
+  (await p.inputValue('[aria-label=Own]')) === 'lost?' && (await text(p, 'entered')) === '0',
   [await p.inputValue('[aria-label=Own]'), await text(p, 'entered')],
 )
 await p.locator('nav a', { hasText: 'Write' }).click()

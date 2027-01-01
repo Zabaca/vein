@@ -67,6 +67,7 @@ const together = [
   ['styles.mjs'],
   ['dialogs.mjs'],
   ['stops.mjs'],
+  ['typing.mjs'],
   ['test', './waiting.test.mjs'],
   ['test', './leftovers.test.mjs'],
   ['test', './events.test.mjs'],
