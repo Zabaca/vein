@@ -83,9 +83,10 @@ export async function port(n) {
 
 /**
  * Runs a check, `bun` with `args`, for `ms` at most. One that takes longer is told to end, and stops what it started as
- * it does; one too stuck to do that within `grace` is stopped from here, with all of it.
+ * it does; one too stuck to do that within `grace` is stopped from here, with all of it. With `echo`, what it says also
+ * goes there as it comes.
  */
-export async function limited(args, ms, { cwd, grace = 10_000 } = {}) {
+export async function limited(args, ms, { cwd, grace = 10_000, echo } = {}) {
   const p = Bun.spawn(['bun', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' })
   let force
   const stop = setTimeout(() => {
@@ -93,7 +94,17 @@ export async function limited(args, ms, { cwd, grace = 10_000 } = {}) {
     p.kill()
     force = setTimeout(() => stopTree(p.pid), grace)
   }, ms)
-  const said = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
+  const keep = async stream => {
+    const text = new TextDecoder()
+    let all = ''
+    for await (const d of stream) {
+      const more = text.decode(d, { stream: true })
+      all += more
+      echo?.write(more)
+    }
+    return all
+  }
+  const said = await Promise.all([keep(p.stdout), keep(p.stderr)])
   const code = await p.exited
   clearTimeout(stop)
   clearTimeout(force)

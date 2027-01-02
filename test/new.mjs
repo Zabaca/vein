@@ -1,11 +1,13 @@
 // An app of its own, outside this repository: made with `vein new`, built, opened, tested with `vein test`, changed
 // under `vein dev`, and refused when it names another Vein. Vein is installed from a Git repository made of the files here, the way
-// `bunx github:...` installs it, and everything is deleted afterwards. It builds what it needs itself.
+// `bunx github:...` installs it, and everything is deleted afterwards. It builds what it needs itself. `vein test` is run
+// only where it has something to build: which tests are picked and what is said of them are tried on the app already built.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { chromium } from 'playwright'
 import { command, root, short } from '../tools/blood.mjs'
+import { runTests } from '../tools/tests.mjs'
 import { answers, out, port, serve } from './lib.mjs'
 
 const tmp = mkdtempSync(join(tmpdir(), 'vein-new-')),
@@ -36,6 +38,18 @@ const must = async (args, cwd) => {
   const r = await run(args, cwd)
   if (r.code) throw Error(`${args.join(' ')}\n${r.text}`)
   return r.text
+}
+// The tests of the app as `vein test` last built it, without another build.
+async function runBuilt({ only, ...more } = {}) {
+  const built = join(app, 'test-out'),
+    decoder = new TextDecoder()
+  let text = ''
+  const code = await runTests(app, {
+    only,
+    env: { ...env, VEIN_TEST_SERVER: join(built, 'server'), VEIN_TEST_FILES: join(built, 'files'), ...more },
+    out: { write: d => (text += typeof d === 'string' ? d : decoder.decode(d, { stream: true })) },
+  })
+  return { code, text }
 }
 const started = []
 let b
@@ -118,10 +132,10 @@ try {
   console.log('     first load, in bytes:', JSON.stringify({ plain, br, gzip }))
   ok('vein build: a first visit is sent compressed, less than a third of the size', br.all < plain.all / 3, br)
 
-  for (const turn of ['as made', 'a second time']) {
-    const r = await run(['bun', 'run', 'test'], app)
-    ok(`vein test: the app’s own browser test passes ${turn}`, r.code === 0 && /\b1 pass\b/.test(r.text), r.text)
-  }
+  const first = await run(['bun', 'run', 'test'], app)
+  ok('vein test: the app’s own browser test passes as made', first.code === 0 && /\b1 pass\b/.test(first.text), first.text)
+  const again = await runBuilt()
+  ok('vein test: the app’s own browser test passes a second time', again.code === 0 && /\b1 pass\b/.test(again.text), again.text)
   // A second test, to be picked by name and by `test.only`. It would fail, so running it shows.
   const extra = join(app, 'test/extra.test.mjs'),
     written = only =>
@@ -129,31 +143,34 @@ try {
       `test${only}('the heading waits to be seen', async ({ visit }) => {\n` +
       `  const page = await visit('/')\n  await expect(page.locator('h1')).toBeVisible()\n})\n`
   writeFileSync(extra, written(''))
-  const named = await run(['bun', 'run', 'test', '--only', 'heading waits'], app)
+  const named = await runBuilt({ only: 'heading waits' })
   ok(
     'vein test --only: runs the test with those words and says how many it left out',
     named.code === 0 && /\b1 pass\b/.test(named.text) && named.text.includes('left out 1 test '),
     named.text,
   )
-  const nothing = await run(['bun', 'run', 'test', '--only', 'no such words'], app)
+  const nothing = await runBuilt({ only: 'no such words' })
   ok('vein test --only: none found is a failure', nothing.code !== 0 && nothing.text.includes('No test has "no such words"'), nothing.text)
   writeFileSync(extra, written('.only'))
   // Bun refuses `.only` where CI is set.
-  const alone = await run(['bun', 'run', 'test'], app, { CI: 'false' })
+  const alone = await runBuilt({ CI: 'false' })
   ok(
     'vein test: test.only runs that one alone',
     alone.code === 0 && /\b1 pass\b/.test(alone.text) && !/\b2 pass\b/.test(alone.text),
     alone.text,
   )
-  rmSync(extra)
+  // Left in for the run below, which picks the other by name: the command has to pass `--only` on.
+  writeFileSync(extra, written(''))
 
   const server = join(app, 'server/server.blood'),
     served = readFileSync(server, 'utf8')
   if (!served.includes('SET n = n + 1')) throw Error('the starter’s server has changed')
   writeFileSync(server, served.replace('SET n = n + 1', 'SET n = n'))
-  const red = await run(['bun', 'run', 'test'], app)
+  const red = await run(['bun', 'run', 'test', '--only', 'second visitor'], app)
+  ok('vein test --only: the command passes the words on', red.text.includes('left out 1 test '), red.text)
   ok('vein test: a server that doesn’t save the press turns it red', red.code !== 0 && red.text.includes('Pressed 1 times'), red.text)
   writeFileSync(server, served)
+  rmSync(extra)
   const blind = await run(['bun', 'run', 'test'], app, { CHROMIUM: join(tmp, 'no-browser') })
   ok(
     'vein test: without a browser it says in one line what to install',
