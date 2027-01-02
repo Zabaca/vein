@@ -98,12 +98,7 @@ layer Live(): probe.Api needs { Store } {
     }
 }
 
-layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
-    fn tick() -> Vec<str> {
-        if failing { let _ = past_the_end() }
-        []
-    }
-
+layer Probe(): vein.server.Backend needs { Store, probe.Api } {
     fn page(mut visit: vein.Visit) -> Option<vein.server.Drawn> fails { vein.Failed } {
         if visit.path == "/failing" { fail vein.Failed {} }
         let .Some(page) = probe.route(visit.path) else { return .None }
@@ -202,21 +197,20 @@ layer Probe(failing: bool): vein.server.Backend needs { Store, probe.Api } {
     }
 }
 
-/// `probeserver <port> <database file> <folder of browser files> [no-sockets | fails-at-start]`, the way `vein dev`
+/// `probeserver <port> <database file> <folder of browser files> [no-sockets]`, the way `vein dev`
 /// starts one.
 pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, sql.Error } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() < 3 { std.sys.Stdio.eprintln("usage: probeserver PORT DATABASE FILES [no-sockets]"); return 2 }
         let mode = if args.len() < 4 { "" } else { args[3].clone() }
-        let failing = mode == "fails-at-start"
-        let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sockets: mode != "no-sockets", tick_ms: if failing { .Some(10) } else { .None } }
+        let settings = vein.server.Settings { listen: args[0].clone(), files: args[2].clone(), sockets: mode != "no-sockets" }
         provide { sql.sqlite.Open(args[1], .{}), vein.server.SqlReasons(), vein.server.Uploads.None } {
             let _ = sql"CREATE TABLE IF NOT EXISTS notes(who TEXT NOT NULL, note TEXT NOT NULL)".exec()?
             let _ = sql"CREATE TABLE IF NOT EXISTS number(n INTEGER NOT NULL)".exec()?
             let _ = sql"INSERT INTO number(n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM number)".exec()?
             provide { Memory } {
-                provide { Live(), Probe(failing) } {
+                provide { Live(), Probe() } {
                     vein.server.serve(settings) catch {
                         vein.server.BadSettings { why } => { std.sys.Stdio.eprintln(why); return 2 }
                         e => fail e

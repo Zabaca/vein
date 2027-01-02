@@ -153,6 +153,29 @@ try {
   edit(T, '‹ All todos', '‹ Every todo')
   await p.waitForSelector('text=Every todo')
   ok('stays on the page you were on', await p.evaluate(() => location.pathname.startsWith('/todo/')))
+  // A mistake while the app runs ends it. Dev mode says where, and starts it again at the next change of a file.
+  const running = () => Bun.spawnSync(['pgrep', '-f', W + '/dev-out/server']).stdout.toString().trim().split('\n').filter(Boolean).length,
+    built = builds()
+  t = edit(V, '        match at {\n            "GET /todos.csv"', '        if at == "GET /stop" { assert false }\n        match at {\n            "GET /todos.csv"')
+  while (builds() === built) {
+    if (performance.now() - t > wait) throw Error('the route was never built')
+    await Bun.sleep(100)
+  }
+  // The one before is given a second to finish.
+  await Bun.sleep(1500)
+  await fetch(u + 'stop').catch(() => {})
+  await box.waitFor()
+  const said = await box.textContent()
+  ok(
+    'a mistake while it runs: says that the app stopped, with the file and line, and nothing is left of it',
+    /The app stopped: blood trap: .*server\.blood:\d+/.test(said) && running() === 0,
+    [said, running()],
+  )
+  ok('and answers meanwhile', (await fetch(u, { signal: AbortSignal.timeout(2000) })).status === 503)
+  writeFileSync(W + '/examples/web/app.css', readFileSync(W + '/examples/web/app.css', 'utf8') + '\nh1{word-spacing:3px}')
+  await box.waitFor({ state: 'detached' })
+  await p.waitForFunction('window.ready')
+  ok('the next change of a file starts it again', (await fetch(u)).status === 200 && running() === 1, running())
   ok('no page errors', !errs.length, errs)
 } catch (e) {
   bad++

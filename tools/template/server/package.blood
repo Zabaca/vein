@@ -6,7 +6,7 @@ Package {
     deps: [
         Dep { name: "app" }
         Dep { name: "vein", source: .Git { url: "{{repo}}", rev: "{{commit}}", path: "pkg/vein" } }
-        Dep { name: "vein.server", source: .Git { url: "{{repo}}", rev: "{{commit}}", path: "pkg/vein/server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "vein.server", source: .Git { url: "{{repo}}", rev: "{{commit}}", path: "pkg/vein/server" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "html", source: .Blood }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }

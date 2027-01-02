@@ -1,10 +1,9 @@
-// What the watching process costs beside the app's, which answers the requests. Run by hand, after `bun run test` has built the test app:
+// How many requests a second the test app's server answers. Run by hand, after `bun run test` has built the test app:
 //   bun test/bench.mjs              6 rounds
 //   ROUNDS=10 SECONDS=3 bun test/bench.mjs
-// The test app's server answers hello, one read and one write through `route`, at 1, 16 and 64 connections. As it is
-// served (two processes) and without the watching one take turns. On Linux each is run with the server held to one
-// processor and then free to use all; the load then has the other processors to itself in the first, and shares in the
-// second. BEFORE names another build of the test app, which then takes its turn too, served as it serves itself.
+// It answers hello, one read and one write through `route`, at 1, 16 and 64 connections. On Linux each is run with the
+// server held to one processor and then free to use all; the load then has the other processors to itself in the first,
+// and shares in the second. BEFORE names another build of the test app, which then takes its turn too.
 import { rmSync } from 'fs'
 import { availableParallelism, cpus, totalmem } from 'os'
 import { resolve } from 'path'
@@ -20,8 +19,6 @@ const cwd = out + '/probe',
   SECONDS = Number(process.env.SECONDS ?? 2),
   all = availableParallelism(),
   taskset = process.platform === 'linux' && all > 1 && Bun.which('taskset')
-// Stands in for the watching process where there is none: the app's process reaches it, and it listens to nothing.
-const stand = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
 
 const request = (method, path, body = '') =>
   `${method} ${path} HTTP/1.1\r\nhost: localhost\r\n${method === 'POST' ? `content-type: text/plain\r\ncontent-length: ${body.length}\r\n` : ''}\r\n${body}`
@@ -65,15 +62,10 @@ async function load(ask, many, ms) {
   return rate
 }
 
-// `alone`: started as the app's process is, with this one to watch for, so that there is no second process.
 async function run(who, one) {
   for (const x of ['', '-wal', '-shm']) rmSync(cwd + '/bench.db' + x, { force: true })
-  const alone = who === 'alone'
   const args = [...command(who === 'before' ? before : server), String(PORT), 'bench.db', 'files', 'no-sockets']
-  const srv = serve(one ? [taskset, '-c', '0', ...args] : args, {
-    cwd,
-    env: { ...process.env, ...(alone ? { VEIN_WATCHED: `${stand.port}:${process.pid}` } : {}) },
-  })
+  const srv = serve(one ? [taskset, '-c', '0', ...args] : args, { cwd })
   await answers(srv, u + 'hello')
   const rates = {}
   for (const [name, ask] of Object.entries(asks))
@@ -95,7 +87,7 @@ const got = {}
 for (let round = 0; round < ROUNDS; round++) {
   for (const one of settings) {
     loadOn(one ? `1-${all - 1}` : `0-${all - 1}`)
-    const turns = before ? ['two', 'alone', 'before'] : ['two', 'alone']
+    const turns = before ? ['now', 'before'] : ['now']
     for (const who of round % 2 ? turns.reverse() : turns) {
       const rates = await run(who, one)
       for (const [k, v] of Object.entries(rates)) ((got[`${one ? 1 : all} ${k}`] ??= {})[who] ??= []).push(v)
@@ -106,14 +98,9 @@ for (let round = 0; round < ROUNDS; round++) {
 
 console.log(`${cpus()[0].model}, ${all} processors, ${Math.round(totalmem() / 2 ** 30)} GB, ${process.platform} ${process.arch}`)
 console.log(`requests a second, the middle one of ${ROUNDS} rounds of ${SECONDS} s\n`)
-console.log(`processors | request | connections |${before ? ' before |' : ''} two processes | without the second | share`)
-console.log(`---|---|---|${before ? '---|' : ''}---|---|---`)
+console.log(`processors | request | connections |${before ? ' before |' : ''} now`)
+console.log(`---|---|---|${before ? '---|' : ''}---`)
 for (const [k, v] of Object.entries(got)) {
-  const [on, name, many] = k.split(' '),
-    two = median(v.two),
-    alone = median(v.alone)
-  console.log(
-    `${on} | ${name} | ${many} |${before ? ` ${Math.round(median(v.before))} |` : ''} ${Math.round(two)} | ${Math.round(alone)} | ${Math.round((100 * two) / alone)}%`,
-  )
+  const [on, name, many] = k.split(' ')
+  console.log(`${on} | ${name} | ${many} |${before ? ` ${Math.round(median(v.before))} |` : ''} ${Math.round(median(v.now))}`)
 }
-stand.stop(true)

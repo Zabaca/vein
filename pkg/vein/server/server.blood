@@ -642,18 +642,11 @@ fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
 fn elsewhere() -> http.Response { http.Response.text(421, "This server doesn't answer to that address. If it should, add it to `sites`.\n") }
 
 /// The website as Blood's server runs it. `sites` are origins, as [[origin_of]] writes them.
-layer Site(files: str, sites: Vec<str>, sockets: bool, link: Option<Link>): http.Exchange needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs, std.sys.Net } {
-    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
-
+layer Site(files: str, sites: Vec<str>, sockets: bool): http.Exchange needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs, std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { routes(mut b)? }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
-        // Said before any of the app runs: a stop from here on may be what a visitor led to.
-        if asked.load(std.sync.Ordering.Relaxed) == 0 {
-            asked.store(1, std.sync.Ordering.Relaxed)
-            tell_watcher(link, "asked")
-        }
-        answer(files, sites, sockets, link, meta.conn_id, req)
+        answer(files, sites, sockets, meta.conn_id, req)
     }
 
     fn on_upgrade(meta: http.RequestMeta, flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
@@ -665,27 +658,50 @@ layer Site(files: str, sites: Vec<str>, sockets: bool, link: Option<Link>): http
     fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) { Lines.close(meta.conn_id) }
 }
 
-/// Asks the app for changes `every` so many milliseconds, when it wants to be asked, looks after the sockets, and ends
-/// this process once the one that watches it is gone. `paced`: the clock runs faster than the app asked for.
-layer Ticks(every: Option<u64>, paced: bool, sockets: bool, link: Option<Link>): http.Ticker needs { Backend, Lines, Sockets, std.sys.Net, std.sys.Process } {
+/// Asks the app for changes `every` so many milliseconds, when it wants to be asked, and looks after the sockets.
+/// `paced`: the clock runs faster than the app asked for.
+layer Ticks(every: Option<u64>, paced: bool, sockets: bool): http.Ticker needs { Backend, Lines, Sockets, std.sys.Net } {
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn on_tick(now_ms: u64) -> http.TickAction {
-        if link is .Some(l) { if (try std.sys.Process.kill(l.pid, 0)) is .Err(_) { std.sys.Process.exit(0) } }
         if sockets { turn(now_ms) }
         if every is .Some(ms) && (!paced || now_ms >= next.load(std.sync.Ordering.Relaxed)) {
             next.store(now_ms + ms, std.sync.Ordering.Relaxed)
-            // A mistake in it is one the app met by itself, which the watching process counts.
-            tell_watcher(link, "tick")
             let changed = Backend.tick()
-            tell_watcher(link, "ticked")
             if !changed.is_empty() { Lines.tell(changed, "") }
         }
         .Continue
     }
 }
 
-fn answer(files: str, sites: Vec<str>, sockets: bool, link: Option<Link>, conn: http.ConnId, req: http.Request) -> http.Outcome needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs, std.sys.Net } {
+/// Linux gives the first process of a container no signal it hasn't asked for, and `docker stop` would wait ten seconds
+/// and then kill it. So as that one, the program asks for the two that mean stop. Any other is ended by them as it is.
+fn first_process() -> Option<std.sys.SignalWatcher> needs { std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    if std.sys.Process.pid().to_u64() != 1 { return .None }
+    .Some(std.sys.Signals.open([.Term, .Int])?)
+}
+
+fn close_signals(move held: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    match move held {
+        .Some(w) => { let _ = try std.sys.Signals.close(move w) }
+        .None => ()
+    }
+}
+
+/// How often the first process of a container looks whether it was told to stop.
+const LOOK_MS: u64 = 100
+
+/// Ends the program once `stop` has heard that it is to.
+layer UntilTold(stop: Option<std.sys.SignalWatcher>): http.Ticker needs { http.Ticker, std.sys.Process, std.sys.Signals } {
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        if stop is .Some(watcher) {
+            if (try std.sys.Signals.try_recv(watcher)) is .Ok(.Some(signal)) { std.sys.Process.exit((128 + signal.number()).to_u64().to_u8()) }
+        }
+        http.Ticker.on_tick(now_ms)
+    }
+}
+
+fn answer(files: str, sites: Vec<str>, sockets: bool, conn: http.ConnId, req: http.Request) -> http.Outcome needs { Backend, Uploads, Lines, Sockets, http.SseHub, std.sys.Fs, std.sys.Net } {
     let .Some(origin) = reached(sites, req.header("host") ?? "") else { return .Reply(elsewhere()) }
     // Every address outside `/_vein/` is the app's to answer.
     let own = (std.text.from_utf8_slice(req.path()) catch { _ => "" }).starts_with("/_vein/")
@@ -693,8 +709,6 @@ fn answer(files: str, sites: Vec<str>, sockets: bool, link: Option<Link>, conn: 
     if req.route_id == http.NO_ROUTE && !own { return .Reply(page(req, origin)) }
     if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
     if req.route_id == 4 { return live(req, origin, conn) }
-    // A save the browser sends again, as it ran before the app stopped: the page is told that it failed.
-    if (req.route_id == 1 || req.route_id == 3) && !first_time(link, req) { return .Reply(http.Response.status(500).with_header("cache-control", "no-store")) }
     .Reply(match req.route_id {
         0 => data(req, origin)
         1 => act(req, origin)
@@ -741,49 +755,24 @@ fn takes(accepted: str, kind: str) -> bool {
     others
 }
 
-/// Serves the app until it is stopped. The program runs twice: see `supervise.blood`.
-pub fn serve(settings: Settings) needs { Backend, Uploads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
+/// Serves the app until it is stopped. A trap in the app ends the program, so run it under something that starts it again.
+pub fn serve(settings: Settings) needs { Backend, Uploads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
     let (addr, port) = listening(settings.listen)?
     if settings.tick_ms == .Some(0) { fail BadSettings { why: "`tick_ms` is 0: give the time between two ticks, or none" } }
     let sites: Vec<str> = []
     for s in settings.sites { sites.push(origin_of(s)?) }
-    match watched() {
-        .Some(link) => serve_app(settings, move sites, addr, port, move link)?
-        .None => watch(settings, addr, port)?
-    }
-}
-
-/// The process that watches the one with the app in it.
-fn watch(settings: Settings, addr: u32, port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio } fails { BadSettings, std.sys.IoError } {
-    // The app's process is the one to listen. That the port can be had at all is found out here, and said once.
-    std.sys.Net.close_quiet(open(addr, port, settings.listen)?)
-    let w = Watch {}
-    defer finish(move w)
-    for _ in 0..STARTS {
-        // Watched for only once the app has started, which else would inherit that they wait to be read.
-        if w.start() {
-            w.watch_signals()
-            w.keep()
-        }
-        w.stop()
-        say("vein: the app stopped as soon as it was started")
-    }
-    fail BadSettings { why: "the app stopped as soon as it was started, $STARTS times in a row, so it is not started again" }
-}
-
-/// The process with the app in it.
-fn serve_app(settings: Settings, move sites: Vec<str>, addr: u32, port: u16, move link: Link) needs { Backend, Uploads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } fails { BadSettings, std.sys.IoError, http.RouteConflict } {
     let listener = open(addr, port, settings.listen)?
     defer std.sys.Net.close_quiet(move listener)
-    let link: Option<Link> = .Some(move link)
     provide { http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None } {
         provide { Sockets.Kept } {
             provide { Lines.Open } {
-                let quickest = if settings.sockets && (settings.tick_ms ?? TURN_MS) >= TURN_MS { TURN_MS } else { settings.tick_ms ?? ALONE_MS }
-                let tick_ms = if quickest < ALONE_MS { quickest } else { ALONE_MS }
-                provide { Site(settings.files, sites, settings.sockets, link.clone()), Ticks(settings.tick_ms, settings.tick_ms != .Some(tick_ms), settings.sockets, link.clone()) } {
-                    tell_watcher(link, "up")
-                    http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(tick_ms) })?
+                let stop = first_process()?
+                defer close_signals(move stop)
+                let tick_ms = settings.tick_ms
+                if settings.sockets && (tick_ms ?? TURN_MS) >= TURN_MS { tick_ms = .Some(TURN_MS) }
+                if stop is .Some(_) && (tick_ms ?? LOOK_MS) >= LOOK_MS { tick_ms = .Some(LOOK_MS) }
+                provide { Site(settings.files, sites, settings.sockets), Ticks(settings.tick_ms, tick_ms != settings.tick_ms, settings.sockets), UntilTold(stop) } {
+                    http.serve_exchange_on(listener, http.ServeOptions { tick_ms })?
                 }
             }
         }

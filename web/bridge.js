@@ -730,9 +730,8 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
     render()
   }
   // Sends once. No answer means it may or may not have run, so whether to send it again is the app's choice. The
-  // browser may send it again by itself when the server stops under it: by its id, a save then runs only once.
+  // browser may all the same send it again by itself when the connection closes under it, which a page can't prevent.
   // With `ms`, no answer in that time counts as none, or a call or save would hold up what is after it for ever.
-  let tries = 0
   async function hit(url, body, by = me, ms) {
     const cut = new AbortController(),
       timer = ms && setTimeout(() => cut.abort(), ms)
@@ -740,7 +739,7 @@ export async function mount(root, wasm, { call, stopped: line_said, again: butto
       const r = await fetch(url, {
         method: 'POST',
         keepalive: true,
-        headers: { 'content-type': 'application/json', 'x-vein-by': by, 'x-vein-try': `${me}.${++tries}` },
+        headers: { 'content-type': 'application/json', 'x-vein-by': by },
         body: JSON.stringify(body),
         signal: cut.signal,
       })

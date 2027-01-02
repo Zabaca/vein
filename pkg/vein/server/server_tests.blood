@@ -62,7 +62,7 @@ fn asked(path: str) -> (u16, str) needs { http.Exchange } {
 test "an app that writes no document and no problem page gets plain ones" {
     provide { std.sys.Fs.Empty, Uploads.None, Tiny, http.SseHub.None, Sockets.Kept, std.sys.Net.Live } {
         provide { Lines.Open } {
-            provide { Site("files", [], false, .None) } {
+            provide { Site("files", [], false) } {
                 let (ok, page) = asked("/")
                 assert ok == 200
                 for part in ["<title>Start &amp; more</title>", "app.css\"><meta name=\"x\"></head>", "<main id=\"app\"><h1>Hi</h1></main>", "[\"\",\"1\"]</script>", "start.js"] { assert page.contains(part) }
@@ -123,7 +123,7 @@ test "a change reaches the pages that watch it, and no others" {
     provide { std.sys.Fs.Empty, Uploads.None, std.sys.Random.Live, std.sys.SystemProcess, Rooms } {
         provide { http.SseHub.Memory(http.SseHubConfig {}), Sockets.Kept, std.sys.Net.Live } {
             provide { Lines.Open } {
-                provide { Site("files", [], false, .None), Ticks(.Some(1000), false, false, .None) } {
+                provide { Site("files", [], false), Ticks(.Some(1000), false, false) } {
                     Lines.open(line(0), "page a", "/a", ["/a"])
                     Lines.open(line(1), "page b", "/a", ["/b"])
                     Lines.open(line(2), "page any", "/any", [""])
@@ -158,7 +158,7 @@ test "a change reaches the pages that watch it, and no others" {
                     assert told(http.TestReq.post("/hook")) == ""
                     assert Lines.shown("page both", "/x") is .None
                 }
-                provide { Ticks(.None, false, false, .None) } {
+                provide { Ticks(.None, false, false) } {
                     let _ = http.Ticker.on_tick(1)
                     assert http.SseHub.drain_pending().is_empty()
                 }
@@ -170,7 +170,7 @@ test "a change reaches the pages that watch it, and no others" {
 test "a route answers, redirects, fails, or leaves the address to a page" {
     provide { std.sys.Fs.Empty, Uploads.None, http.SseHub.None, Rooms, Sockets.Kept, std.sys.Net.Live } {
         provide { Lines.Open } {
-            provide { Site("files", [], false, .None) } {
+            provide { Site("files", [], false) } {
                 assert http.call_exchange(http.TestReq.post("/hook").host("localhost")).status == 204
                 let r = http.call_exchange(http.TestReq.get("/in").host("localhost"))
                 assert http.call_exchange(http.TestReq.head("/in").host("localhost")).status == 302
@@ -254,7 +254,7 @@ layer Formed: Backend {
 test "a form sent without scripts gets the page again" {
     provide { std.sys.Fs.Empty, Uploads.None, Formed, http.SseHub.None, Sockets.Kept, std.sys.Net.Live } {
         provide { Lines.Open } {
-            provide { Site("files", [], false, .None) } {
+            provide { Site("files", [], false) } {
                 let form = http.TestReq.post("/").host("localhost").header("content-type", "application/x-www-form-urlencoded").body_text("pw=secret")
                 let r = http.call_exchange(form)
                 let page = std.text.from_utf8_slice(r.body) catch { _ => "" }

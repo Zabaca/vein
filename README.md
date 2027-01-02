@@ -457,19 +457,24 @@ Reading past the end of a list, a number below zero or a failed `assert` is a tr
 
 **In the browser** `bridge.js` starts the page's program again, as it was before the message that failed, and draws the page from it: what is typed stays, and the next press works. That message is not saved and asks the server nothing; saves already waiting are sent as usual. The console names the kind of mistake, and whether the page was starting, drawing or running a message, by its name. In `vein dev` it shows at the bottom of the page too, with the file and the line the function begins on (Blood 0.0.25 keeps no line numbers in WebAssembly). If starting again fails too, or three mistakes come within ten seconds, the page shows "This page has stopped. Load it again." with a button that does. An app writes its own with `mount(root, wasm, { ..., stopped: 'the line', again: 'the button' })`.
 
-**On the server** `serve` runs your program twice. One process has your app in it, listens on the port and answers your visitors. The other only watches it, and starts it again when it stops, within a quarter of a second.
+**On the server** a trap ends the program: it prints what went wrong and where, and exits with Blood's code 101. The app is then stopped for everybody until it is started again. Vein doesn't do that, so run it under something that does:
+
+- **systemd:** `Restart=always` in `[Service]`, and `StartLimitIntervalSec=0` in `[Unit]`, without which it gives up after five starts in ten seconds.
+- **Docker:** `docker run --restart unless-stopped`.
+- **Kubernetes:** nothing to set, it is the default. It waits longer each time an app keeps stopping, up to five minutes.
+
+SIGTERM and SIGINT stop the app, also where it is the first process of a container. Where a list may be shorter than you expect, read it with `get_cloned`, which answers `None` instead of trapping.
 
 **What is cut off** is everything that was being answered at that moment, for every visitor and not only the one who met the mistake:
 
-- A page being loaded doesn't arrive, and the browser says so, or one that hasn't got all its files doesn't start. Loading it again brings it. There is no error page for a trap.
-- A save or a server function fails, and the app is told, as for any that fails. The page doesn't send it again, and if the browser does so by itself, it is refused. It may have run before the app stopped.
+- A page being loaded doesn't arrive, and one can't be loaded until the app is back. There is no error page for a trap.
+- A save or a server function fails, and the app is told, as for any that fails. The page doesn't send it again.
 - A link in an open page, and a load of a page's data, are asked again by themselves. A link that the app stops at twice is left to the browser, which shows that it can't be had.
 - A program on a socket is cut off and has to connect again, and so is a file that was on its way.
-- A form or a webhook that the app answers in `route` carries no mark of its own: a browser may send one that was cut off again.
 
-**What carries on:** an open page stays as it is, with what is typed in it, and is live again within seconds. A page that stops the app just by being open asks ever more rarely. What went wrong, and where, is printed each time.
+**A save may run twice.** It may have run just before the app stopped, and a browser may by itself send a request again when the connection closes under it, which a page can't prevent. So it can run once more when the app is back. The same goes for a form or a webhook that the app answers in `route`. Where that matters, give the row a key of its own, which the page makes and the save carries, and make it `UNIQUE` in the database.
 
-An app that stops three times in a row by itself, just after it was started, is not started again. By itself means at its start, in `tick`, or before anything was asked of it since it was started. Whatever runs it sees that it has ended. A mistake that a visitor or a program led to never counts, however often.
+**What carries on:** an open page stays as it is, with what is typed in it, and is live again by itself once the app is back, after seconds or minutes. A page that stops the app just by being open asks ever more rarely.
 
 A failed SQL statement is not a trap. [`vein.server.SqlReasons`](#a-database) prints why it failed.
 
@@ -480,20 +485,7 @@ What it doesn't protect from:
 - **What the app keeps in memory is gone.** What is in the database is kept, and a transaction that was cut off leaves nothing behind.
 - **A request that loops or waits for ever** still holds up every visitor. So does one that asks the app's own address for something.
 - **A mistake anyone can reach** can be reached again and again, and each time everyone is cut off.
-- **`main` runs in both processes**, and again at every restart. What it does before `serve` has to bear that, as a migration does.
-
-**What it costs.** No request passes through the watching process. Requests a second, with the app's process alone beside the two:
-
-| Processors | Connections | hello | one read | one write |
-|---|---|---|---|---|
-| 1 | 1 | 3129 of 3639 (86%) | 2900 of 2750 (105%) | 2085 of 2074 (101%) |
-| 1 | 16 | 6488 of 6872 (94%) | 4308 of 4657 (93%) | 2900 of 3011 (96%) |
-| 1 | 64 | 6775 of 6647 (102%) | 4210 of 4438 (95%) | 2664 of 2941 (91%) |
-| 2 | 1 | 3337 of 3290 (101%) | 2657 of 2656 (100%) | 2025 of 2249 (90%) |
-| 2 | 16 | 7094 of 6769 (105%) | 4298 of 4291 (100%) | 2887 of 3082 (94%) |
-| 2 | 64 | 6870 of 7013 (98%) | 4143 of 4225 (98%) | 2867 of 2777 (103%) |
-
-The middle one of 6 rounds, on a virtual x86-64 Linux machine with 2 CPUs and 3 GB where system calls are slow, so compare the figures with each other and not their size. The two are the same code answering, so what differs between them is mostly chance. `bun test/bench.mjs` measures it. More than 2 processors haven't been tried.
+- **`main` runs again at every start.** What it does before `serve` has to bear that, as a migration does.
 
 ## Where it listens
 
@@ -598,10 +590,10 @@ Grant { via: ["vein.server", "sql"], caps: [.Clock] }
 
 An app whose `server/package.blood` already names `sql` needs nothing here.
 
-**An app made before the server restarted itself** ([see above](#when-the-app-has-a-mistake)) has to grant `vein.server` two more things, `.Env` and `.Stdio`, or its build stops with `rejected service_wiring`. In `server/package.blood`, give the line that names `vein.server` this list, and keep the rest of the line:
+**An app made before the server printed why a statement failed,** and whose `main` now has `vein.server.SqlReasons()`, has to grant `vein.server` `.Stdio`, or its build stops with `rejected service_wiring`. In `server/package.blood`, give the line that names `vein.server` this list, and keep the rest of the line:
 
 ```
-caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
 ```
 
 Then lock the packages anew, in the app's folder. A build alone doesn't notice that the list has changed:
@@ -611,6 +603,8 @@ blood pkg lock
 ```
 
 For this change the page's `package.blood` and `workspace.blood` stay as they are.
+
+**An app that grants `vein.server` `.Env`** builds as before. Vein no longer needs it: it was for starting itself again, which it no longer does. Run your app under [something that starts it again](#traps).
 
 An app laid out otherwise names its parts: `vein dev PAGE SERVER WEB` and `vein build PAGE SERVER WEB`, with the two package names and the folder of browser files.
 
@@ -655,7 +649,7 @@ It runs on an Apple silicon Mac and on x86-64 Linux, where [GitHub checks every 
 - The page can't send a component a message, or give one content with more than one slot.
 - Live pages are for one server process: a second one wouldn't hear of the first one's changes.
 - If the server can't be reached, opening or reloading a page leads to the browser's own error page. Only links followed in an open page wait for it.
-- A mistake in the app's code restarts the app, and cuts off what it was answering: [see above](#when-the-app-has-a-mistake).
+- A mistake in the app's code ends the app, and it is down until something starts it again: [see above](#when-the-app-has-a-mistake).
 
 ## License
 

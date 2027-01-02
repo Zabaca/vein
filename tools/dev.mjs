@@ -53,7 +53,7 @@ export function dev({ app, page, server, web, port, database }) {
     servers.add(p)
     p.exited.then(() => servers.delete(p))
     let text = ''
-    ;(async () => {
+    const heard = (async () => {
       for await (const c of p.stderr) {
         const more = new TextDecoder().decode(c)
         text = (text + more).slice(-4000)
@@ -64,7 +64,9 @@ export function dev({ app, page, server, web, port, database }) {
     for (let i = 0; i < 200 && p.exitCode === null && !p.signalCode; i++) {
       try {
         await fetch(`http://127.0.0.1:${n}/_vein/ready`)
-        return { p, url: `http://127.0.0.1:${n}` }
+        // All it said, once it has stopped. Something it started may hold the pipe open, so not for long.
+        const words = () => Promise.race([heard, Bun.sleep(500)]).then(() => text)
+        return { p, words, url: `http://127.0.0.1:${n}` }
       } catch {
         await Bun.sleep(25)
       }
@@ -72,6 +74,21 @@ export function dev({ app, page, server, web, port, database }) {
     p.kill()
     await Bun.sleep(20)
     throw Error('The new server did not start.\n' + text)
+  }
+
+  // The app's server ended by itself, as a trap in the app ends it. The next change of a file starts it again.
+  let stopped = false
+  async function lost(server) {
+    await server.p.exited
+    // One that a newer version has taken over from.
+    if (current !== server) return
+    current = null
+    marks = ''
+    stopped = true
+    const trap = (await server.words()).match(/^blood trap: .*$/gm)?.at(-1)
+    error = `The app stopped: ${trap ?? `exit ${server.p.signalCode ?? server.p.exitCode}`}\nIt starts again at the next change of a file.`
+    console.log(`\n${error}\n`)
+    tell()
   }
 
   async function make() {
@@ -118,7 +135,9 @@ export function dev({ app, page, server, web, port, database }) {
       wasm = await Bun.file(join(out, 'app.wasm')).arrayBuffer()
       current = next
       marks = now
+      stopped = false
       build++
+      lost(next)
       // Requests the old one is still answering get to finish.
       if (old) setTimeout(() => old.p.kill(), 1000)
       for (const f of readdirSync(out)) if (/^server-/.test(f) && Number(f.slice(7)) < build - 1) rmSync(join(out, f))
@@ -238,7 +257,7 @@ new EventSource('/_dev/events').onmessage = e => {
           if (await Bun.file(f).exists()) return new Response(Bun.file(f), { headers: plain })
       const wait = () =>
         new Response(
-          `<!doctype html><meta charset="utf-8"><title>Building</title><body style="font:16px system-ui;padding:48px">Building the first version…${tag()}`,
+          `<!doctype html><meta charset="utf-8"><title>${stopped ? 'Stopped' : 'Building'}</title><body style="font:16px system-ui;padding:48px">${stopped ? 'The app stopped.' : 'Building the first version…'}${tag()}`,
           { status: 503, headers: { ...plain, 'content-type': 'text/html' } },
         )
       if (!current) return wait()
@@ -284,10 +303,12 @@ new EventSource('/_dev/events').onmessage = e => {
     look = soon(30, () => {
       css++
       tell()
+      if (stopped) code()
     }),
     scripts = soon(30, () => {
       build++
       tell()
+      if (stopped) code()
     })
   const source = (_, f) => {
     if (/\.blood$/.test(f ?? '')) code()
